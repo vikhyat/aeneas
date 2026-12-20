@@ -46,7 +46,12 @@ let erase_body_regions (crate : crate) (f : fun_decl) : fun_decl =
 
   let erase_visitor =
     object
-      inherit [_] map_statement
+      inherit [_] map_statement as super
+
+      (* The function item's local binder is part of its identity. *)
+      method! visit_TFnDef env item =
+        if TypesAnalysis.closed_fn_item item then TFnDef item
+        else super#visit_TFnDef env item
 
       method! visit_fn_operand _ x =
         (* Do not erase the use of body regions inside function operands *)

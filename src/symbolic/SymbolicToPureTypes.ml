@@ -401,8 +401,10 @@ let rec translate_fwd_ty (span : Meta.span option) (decls_ctx : C.decls_ctx)
         "Unimplemented";
       let trait_ref = translate_fwd_trait_ref span decls_ctx trait_ref in
       TTraitType (trait_ref, type_name)
-  | TFnDef { binder_regions; binder_value = { kind; generics }; _ } -> (
-      [%cassert_opt_span] span (binder_regions = []) "Unimplemented";
+  | TFnDef item -> (
+      [%cassert_opt_span] span (closed_fn_item item)
+        "Function item with non-local regions";
+      let ({ T.kind; generics } : T.fn_ptr) = item.binder_value in
       let generics = translate_fwd_generic_args span decls_ctx generics in
       match kind with
       | T.Fun fid ->
@@ -543,6 +545,7 @@ and compute_back_ty_num_levels (span : Meta.span option)
           (generics = TypesUtils.empty_generic_args)
           "Unimplemented";
         save_count outer_regions
+    | TFnDef item when closed_fn_item item -> save_count outer_regions
     | TFnDef _ | TFnPtr _ ->
         [%craise_opt_span] span "Arrow types are not supported yet"
     | TDynTrait _ ->
@@ -678,6 +681,7 @@ and translate_back_ty_aux (span : Meta.span option) (decls_ctx : C.decls_ctx)
           (generics = TypesUtils.empty_generic_args)
           "Unimplemented";
         stop outer_regions ty
+    | TFnDef item when closed_fn_item item -> stop outer_regions ty
     | TFnDef _ | TFnPtr _ ->
         [%craise_opt_span] span "Arrow types are not supported yet"
     | TDynTrait _ ->
@@ -1011,8 +1015,9 @@ and translate_fun_sigs (span : span option) (decls_ctx : C.decls_ctx)
 
   let inst_sg : LlbcAst.inst_fun_sig =
     let ({ T.inputs; output; _ } : T.fun_sig) = sg.item_binder_value in
-    [%sanity_check_opt_span] span
-      (sg.item_binder_params.trait_type_constraints = []);
+    [%cassert_opt_span] span
+      (sg.item_binder_params.trait_type_constraints = [])
+      "Function signature still contains associated type constraints after lifting";
 
     let _, fresh_abs_id = V.AbsId.fresh_stateful_generator () in
     let region_gr_id_abs_id_list =

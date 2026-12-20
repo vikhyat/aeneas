@@ -6,6 +6,28 @@ open SCC
 
 let log = Logging.types_analysis_log
 
+(* A function item carries no environment. Late-bound region arguments
+   that only name its own parameters cannot retain a caller loan. Keep
+   rejecting regions in nested types and references to outer binders. *)
+let closed_fn_item (b : fn_ptr region_binder) =
+  let local = function
+    | RVar (Bound (0, id)) ->
+        List.exists (fun (p : region_param) -> p.index = id) b.binder_regions
+    | _ -> false
+  in
+  let args = b.binder_value.generics in
+  let check =
+    object
+      inherit [_] iter_ty
+      method! visit_region _ _ = raise Utils.Found
+    end
+  in
+  b.outlives = [] && List.for_all local args.regions &&
+  (try check#visit_fn_ptr ()
+         { b.binder_value with generics = { args with regions = [] } };
+       true
+   with Utils.Found -> false)
+
 type subtype_info = {
   under_borrow : bool;  (** Are we inside a borrow? *)
   under_mut_borrow : bool;  (** Are we inside a mut borrow? *)
@@ -494,27 +516,9 @@ let analyze_full_ty (span : Meta.span option) (updated : bool ref)
             ty_info inputs
         in
         analyze span expl_info ty_info output
-    | TFnDef { binder_regions; binder_value = { kind = _; generics }; _ } ->
-        (* For now we check that there are no regions anywhere.
-
-           TODO: the best would be to open all binders and then do a sanity
-           check (probably that no region bound at the level of the signature
-           is outlived by a locally bound region).
-         *)
-        [%cassert_opt_span] span (binder_regions = []) "Unimplemented";
-        let visitor =
-          object
-            inherit [_] iter_ty
-            method! visit_region _ _ = raise Utils.Found
-          end
-        in
-        let has_regions =
-          try
-            visitor#visit_generic_args () generics;
-            false
-          with Utils.Found -> true
-        in
-        [%cassert_opt_span] span (not has_regions) "Unimplemented";
+    | TFnDef item ->
+        [%cassert_opt_span] span (closed_fn_item item)
+          "Function item with non-local regions";
         ty_info
     | TError _ ->
         [%craise_opt_span] span "Found type error in the output of charon"

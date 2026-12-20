@@ -82,6 +82,16 @@ let region_set_get_region_ids (rset : region_set) : RegionId.Set.t =
 let region_set_has_static (rset : region_set) : bool =
   RegionSet.mem RStatic rset
 
+(* A closed function item's binder names no loan in the surrounding
+   context. Keep the usual checks on free and erased regions elsewhere. *)
+class ['self] iter_free_regions =
+  object (_ : 'self)
+    inherit [_] iter_ty as super
+
+    method! visit_TFnDef env item =
+      if not (TypesAnalysis.closed_fn_item item) then super#visit_TFnDef env item
+  end
+
 (** Return the set of region variables in an type.
 
     We ignore the static region: this function is used to check whether a type
@@ -107,7 +117,7 @@ let ty_regions (ty : ty) : RegionId.Set.t =
   in
   let obj =
     object
-      inherit [_] iter_ty as super
+      inherit [_] iter_free_regions as super
       method! visit_region _env r = add_region r
 
       method! visit_TDynTrait env tr =
@@ -176,7 +186,7 @@ let ty_has_regions_in_pred_aux (infos : TypesAnalysis.type_infos option)
     (pred : region -> bool) (ty : ty) : bool =
   let obj =
     object
-      inherit [_] iter_ty as super
+      inherit [_] iter_free_regions as super
       method! visit_region _ r = if pred r then raise Found
 
       method! visit_TAdt env tref =
@@ -484,7 +494,7 @@ let ty_has_mut_borrows (infos : TypesAnalysis.type_infos) (ty : ty) : bool =
 (** Small helper *)
 let raise_if_not_rty_visitor =
   object (self)
-    inherit [_] iter_ty as super
+    inherit [_] iter_free_regions as super
 
     method! visit_region _ r =
       match r with
@@ -512,7 +522,7 @@ let ty_is_rty (ty : ty) : bool =
 (** Small helper *)
 let raise_if_not_erased_ty_visitor =
   object (self)
-    inherit [_] iter_ty
+    inherit [_] iter_free_regions
 
     method! visit_region _ r =
       match r with
@@ -544,7 +554,12 @@ let ty_erase_body_regions ty =
 let ty_erase_regions ty =
   let visitor =
     object
-      inherit [_] map_ty
+      inherit [_] map_ty as super
+
+      (* The function item's local binder is part of its identity. *)
+      method! visit_TFnDef env item =
+        if TypesAnalysis.closed_fn_item item then TFnDef item
+        else super#visit_TFnDef env item
 
       (* Preserve [RLlo] wrappers in outlives predicates, erasing the regions
          of their types as well. *)
@@ -564,7 +579,7 @@ let generic_args_only_erased_regions (x : generic_args) : bool =
 (** Small helper *)
 let raise_if_region_ty_visitor =
   object
-    inherit [_] iter_ty as super
+    inherit [_] iter_free_regions as super
     method! visit_region _ _ = raise Found
 
     method! visit_TDynTrait env tr =

@@ -7,6 +7,19 @@ open Types
 open Values
 open LlbcAst
 
+(** A substitution that erases the *free* regions (replacing them with
+    [RErased]) but leaves the *bound* regions untouched. This is used to erase
+    the regions of a signature while preserving the locally-bound regions of
+    higher-ranked trait bounds (e.g. [for<'a> Trait<&'a _>]). *)
+let erase_free_regions_subst : subst =
+  {
+    empty_subst with
+    r_subst =
+      (function
+      | Free _ -> RErased
+      | Bound _ as var -> RVar var);
+  }
+
 (** Visitor to erase the static region *)
 let erase_static_visitor =
   object
@@ -20,19 +33,19 @@ let erase_static_visitor =
     also erase the static region (the types of the values in the environment
     should have all their regions erased). *)
 let erase_regions (ty : ty) : ty =
-  erase_static_visitor#visit_ty () (Charon.Substitute.erase_regions ty)
+  erase_static_visitor#visit_ty () (ty_substitute erase_free_regions_subst ty)
 
 (** Shadows {!Charon.Substitute.generic_args_erase_regions} (we also erase the
     static region) *)
 let generic_args_erase_regions (generics : generic_args) : generic_args =
   erase_static_visitor#visit_generic_args ()
-    (Charon.Substitute.generic_args_erase_regions generics)
+    (generic_args_substitute erase_free_regions_subst generics)
 
 (** Shadows {!Charon.Substitute.erase_regions_substitute_types} (we also erase
     the static region) *)
 let erase_regions_substitute_types (subst : subst) (ty : ty) : ty =
   erase_static_visitor#visit_ty ()
-    (Charon.Substitute.erase_regions_substitute_types subst ty)
+    (ty_substitute { subst with r_subst = erase_free_regions_subst.r_subst } ty)
 
 (** Shadows {!Charon.Substitute.type_decl_get_instantiated_field_etypes} (we
     also erase the static region) *)
@@ -197,19 +210,6 @@ let tavalue_subst_rids (span : Meta.span) (r_subst : RegionId.id -> RegionId.id)
 let env_subst_rids (r_subst : RegionId.id -> RegionId.id) (x : env) : env =
   let vis = subst_ids_visitor { empty_id_subst with r_subst } in
   vis#visit_env () x
-
-(** A substitution that erases the *free* regions (replacing them with
-    [RErased]) but leaves the *bound* regions untouched. This is used to erase
-    the regions of a signature while preserving the locally-bound regions of
-    higher-ranked trait bounds (e.g. [for<'a> Trait<&'a _>]). *)
-let erase_free_regions_subst : subst =
-  {
-    empty_subst with
-    r_subst =
-      (function
-      | Free _ -> RErased
-      | Bound _ as var -> RVar var);
-  }
 
 let generic_args_of_params_erase_regions (span : Meta.span option)
     (generics : generic_params) : generic_args =

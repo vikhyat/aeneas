@@ -369,8 +369,20 @@ let rec extract_tpat (span : Meta.span) (ctx : extraction_ctx)
         let extract_value ctx inside v =
           extract_tpat span ctx fmt ~is_let ~inside v
         in
-        extract_adt_g_value span extract_value fmt ctx is_let ~inside
-          av.variant_id av.fields v.ty
+        (match (backend (), v.ty) with
+        | Lean, TAdt (TBuiltin TArray, _) ->
+            F.pp_print_string fmt "⟨";
+            let ctx = List.fold_left (fun ctx field ->
+              F.pp_print_string fmt "(.cons ";
+              let ctx = extract_value ctx true field in
+              F.pp_print_space fmt ();
+              ctx) ctx av.fields in
+            F.pp_print_string fmt ".nil";
+            List.iter (fun _ -> F.pp_print_string fmt ")") av.fields;
+            F.pp_print_string fmt "⟩";
+            ctx
+        | _ -> extract_adt_g_value span extract_value fmt ctx is_let ~inside
+          av.variant_id av.fields v.ty)
   in
   if with_type then (
     F.pp_print_space fmt ();
@@ -754,7 +766,7 @@ and extract_App (span : Meta.span) (ctx : extraction_ctx) (fmt : F.formatter)
       match (qualif.id, out_ty) with
       | FunOrOp fun_id, _ ->
           extract_function_call span ctx fmt ~inside ~inside_do fun_id
-            qualif.generics args
+            qualif.generics args out_ty
       | Global global_id, _ ->
           assert (args = []);
           extract_global span ctx fmt ~inside global_id qualif.generics
@@ -899,7 +911,7 @@ and extract_array_or_slice (span : Meta.span) (ctx : extraction_ctx)
 (** Subcase of the app case: function call *)
 and extract_function_call (span : Meta.span) (ctx : extraction_ctx)
     (fmt : F.formatter) ~(inside : bool) ~(inside_do : bool)
-    (fid : fun_or_op_id) (generics : generic_args) (args : texpr list) : unit =
+    (fid : fun_or_op_id) (generics : generic_args) (args : texpr list) (out_ty : ty) : unit =
   [%ldebug
     fun_or_op_id_to_string ctx fid
     ^ "\n- generics: "
@@ -991,7 +1003,25 @@ and extract_function_call (span : Meta.span) (ctx : extraction_ctx)
           F.pp_print_string fmt ("." ^ add_brackets fun_name)
       | _ ->
           let fun_name = ctx_get_function span fun_id ctx in
-          F.pp_print_string fmt fun_name);
+          F.pp_print_string fmt fun_name;
+          (* Generic iterator methods instantiated at mutable references
+             have additional return continuations absent from their trait. *)
+          if backend () = Lean && List.mem fun_name
+              [ "core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next";
+                "Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter";
+                "core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.next";
+                "core.iter.traits.iterator.Iterator.zip.trait_default" ]
+          then
+            match opt_destruct_result span out_ty with
+            | None -> ()
+            | Some result ->
+                let fields = try_destruct_tuple span result in
+                let rec trailing = function
+                  | TArrow _ :: rest -> 1 + trailing rest
+                  | _ -> 0
+                in
+                let n = trailing (List.rev fields) in
+                if n > 0 then F.fprintf fmt "_mut%d" n);
 
       (* Sanity check: HOL4 doesn't support const generics *)
       [%sanity_check] span (generics.const_generics = [] || backend () <> HOL4);

@@ -1361,7 +1361,14 @@ let eval_rvalue_aggregate (config : config) (span : Meta.span)
            For now, we introduce a symbolic value only in the case the
            array doesn't contain borrows.
         *)
-        if ty_has_borrows (Some span) ctx.type_ctx.type_infos ty then
+        (* The element lifetime of a reference in a MIR aggregate may be
+           erased. It still contains a borrow regardless of that lifetime. *)
+        let borrowed =
+          match ety with
+          | TRef _ -> true
+          | _ -> ty_has_borrows (Some span) ctx.type_ctx.type_infos ty
+        in
+        if borrowed then
           let value = VAdt { variant_id = None; fields = values } in
           let value : tvalue = { value; ty } in
           (value, fun e -> e)

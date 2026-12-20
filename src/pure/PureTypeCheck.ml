@@ -10,7 +10,7 @@ let log = Logging.pure_type_check_log
 
     This function should only be used for "regular" ADTs, where the number of
     fields is fixed: it shouldn't be used for arrays, slices, etc. *)
-let get_adt_field_types (span : Meta.span)
+let get_adt_field_types ?arity (span : Meta.span)
     (type_decls : type_decl TypeDeclId.Map.t) (type_id : type_id)
     (variant_id : VariantId.id option) (generics : generic_args) : ty list =
   match type_id with
@@ -66,7 +66,13 @@ let get_adt_field_types (span : Meta.span)
           if variant_id = fuel_zero_id then []
           else if variant_id = fuel_succ_id then [ mk_fuel_ty ]
           else [%craise] span "Unreachable: improper variant id for fuel type"
-      | TArray | TSlice | TStr | TRawPtr _ ->
+      | TArray -> (
+          match (arity, generics.types, generics.const_generics) with
+          | Some len, [ ty ], [ CgValue (VScalar (UnsignedInteger (Usize, n))) ]
+            when Z.equal (Z.of_int len) n && variant_id = None ->
+              List.init len (fun _ -> ty)
+          | _ -> [%craise] span "Invalid array fields")
+      | TSlice | TStr | TRawPtr _ ->
           (* Array: when not symbolic values (for instance, because of aggregates),
              the array expressions are introduced as struct updates *)
           [%craise] span "Attempting to access the fields of an opaque type")
@@ -142,7 +148,7 @@ let rec check_tpat_aux (span : Meta.span) (ctx : tc_ctx) (v : tpat) : tc_ctx =
       (* Compute the field types *)
       let type_id, generics = ty_as_adt span v.ty in
       let field_tys =
-        get_adt_field_types span ctx.type_decls type_id av.variant_id generics
+        get_adt_field_types ~arity:(List.length av.fields) span ctx.type_decls type_id av.variant_id generics
       in
       let check_value (ctx : tc_ctx) (ty : ty) (v : tpat) : tc_ctx =
         if ty <> v.ty then
@@ -219,11 +225,11 @@ let rec check_texpr (span : Meta.span) (ctx : tc_ctx) (e : texpr) : unit =
           let expected_field_ty = FieldId.nth expected_field_tys field_id in
           [%pure_type_check] span (expected_field_ty = field_ty)
       | AdtCons id -> (
+          let field_tys, adt_ty = destruct_arrows e.ty in
           let expected_field_tys =
-            get_adt_field_types span ctx.type_decls id.adt_id id.variant_id
+            get_adt_field_types ~arity:(List.length field_tys) span ctx.type_decls id.adt_id id.variant_id
               qualif.generics
           in
-          let field_tys, adt_ty = destruct_arrows e.ty in
           [%pure_type_check] span (expected_field_tys = field_tys);
           match adt_ty with
           | TAdt (type_id, generics) ->

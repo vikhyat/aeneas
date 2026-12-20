@@ -1465,7 +1465,8 @@ let update_intersecting_aproj_loans (span : Meta.span)
 
               let outlive = include_outlive && not owned in
               let owned = include_owned && owned in
-              update ~owned ~outlive abs aproj_loans
+              if owned || outlive then update ~owned ~outlive abs aproj_loans
+              else sproj
             else super#visit_aproj (Some abs) sproj
 
       method! visit_eproj abs sproj =
@@ -1482,7 +1483,8 @@ let update_intersecting_aproj_loans (span : Meta.span)
 
               let outlive = include_outlive && not owned in
               let owned = include_owned && owned in
-              update_evalue ~owned ~outlive abs aproj_loans
+              if owned || outlive then update_evalue ~owned ~outlive abs aproj_loans
+              else sproj
             else super#visit_eproj (Some abs) sproj
     end
   in

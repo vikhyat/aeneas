@@ -309,7 +309,11 @@ let gtranslate_adt_fields ~(project_borrows : bool)
   let span = ctx.span in
   (* We do not do the same thing depending on whether we visit a tuple
      or a "regular" ADT *)
-  let adt = TypesUtils.ty_as_adt av_ty in
+  let builtin =
+    match av_ty with
+    | T.TArray _ -> None
+    | _ -> (TypesUtils.ty_as_adt av_ty).builtin
+  in
   (* Check if the ADT contains borrows *)
   let proj_kind = compute_proj_kind av in
   [%ldebug
@@ -335,7 +339,7 @@ let gtranslate_adt_fields ~(project_borrows : bool)
       let filter_fields =
         filter
         &&
-        match adt.builtin with
+        match builtin with
         | Some (TTuple | TBox) -> true
         | Some _ | None -> (
             match proj_kind with
@@ -355,7 +359,7 @@ let gtranslate_adt_fields ~(project_borrows : bool)
             (List.map
                (Print.option_to_string (fun (_, x) -> output_to_string x))
                info_fields)];
-      match adt.builtin with
+      match builtin with
       | None ->
           if filter_fields then (
             [%sanity_check] span (List.for_all Option.is_none info_fields);

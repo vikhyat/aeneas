@@ -2721,7 +2721,7 @@ let tpat_decomposes_enum span (type_decls : type_decl TypeDeclId.Map.t)
               | Enum vl -> if List.length vl > 1 then raise Utils.Found
             end;
             super#visit_adt_pat ty pat
-        | TTuple ->
+        | TTuple | TBuiltin TArray ->
             (* ok *)
             super#visit_adt_pat ty pat
         | TBuiltin _ ->

@@ -319,6 +319,51 @@ let translate_crate_to_pure (crate : crate) (marked_ids : marked_ids) :
 
   (* Compute the translation context *)
   let trans_ctx = compute_contexts crate in
+  (* Apply the model's method filter before translating unused default
+     signatures. Their standalone implementations remain in the function
+     map. Never filter a virtual call made by a translated body. *)
+  let trans_ctx =
+    if not !Config.filter_trait_impl_methods then trans_ctx
+    else
+      let required = ref [] in
+      let visitor =
+        object
+          inherit [_] LlbcAstUtils.iter_crate as super
+
+          method! visit_fn_ptr env ptr =
+            (match ptr.kind with
+            | TraitMethod (tr, id) ->
+                required := (tr.trait_decl_ref.id, id) :: !required
+            | _ -> ());
+            super#visit_fn_ptr env ptr
+        end
+      in
+      FunDeclId.Map.iter
+        (fun _ -> visitor#visit_fun_decl ())
+        trans_ctx.fun_ctx.to_extract;
+      GlobalDeclId.Map.iter
+        (fun _ -> visitor#visit_global_decl ())
+        trans_ctx.global_decls_to_extract;
+      let filter id methods =
+        let decl = TraitDeclId.Map.find id crate.trait_decls in
+        match match_name_find_opt trans_ctx decl.item_meta.name
+                (ExtractBuiltin.builtin_trait_decls_map ()) with
+        | None -> methods
+        | Some info ->
+            TraitMethodId.Map.filter
+              (fun mid (m : trait_method binder) ->
+                Option.is_none m.binder_value.default
+                || List.mem_assoc m.binder_value.name info.methods
+                || List.mem (id, mid) !required)
+              methods
+      in
+      let trait_methods_to_extract =
+        TraitDeclId.Map.filter_map
+          (fun id methods -> Some (filter id methods))
+          trans_ctx.trait_methods_to_extract
+      in
+      { trans_ctx with trait_methods_to_extract }
+  in
 
   (* Translate all the type definitions *)
   let type_decls = SymbolicToPure.translate_type_decls trans_ctx in
@@ -412,9 +457,13 @@ let translate_crate_to_pure (crate : crate) (marked_ids : marked_ids) :
           TraitDeclId.Map.find trait_decl.def_id
             trans_ctx.trait_methods_to_extract
         in
-        List.map
+        List.filter_map
           (fun (method_id, bound_method) ->
-            translate_method_sig trait_decl method_id bound_method)
+            try Some (translate_method_sig trait_decl method_id bound_method)
+            with CFailure error ->
+              [%save_error_opt_span] error.span
+                ("Failed to translate trait method " ^ bound_method.binder_value.name);
+              None)
           (TraitMethodId.Map.to_list methods)
       in
       let entries =
@@ -1063,8 +1112,9 @@ let trait_impl_is_builtin (ctx : gen_ctx) (id : Pure.trait_impl_id) : bool =
       (TraitImplId.Map.find_opt id ctx.trans_trait_impls)
   in
   let trait_decl =
-    Pure.TraitDeclId.Map.find trait_impl.impl_trait.trait_decl_id
-      ctx.trans_trait_decls
+    [%silent_unwrap_opt_span] None
+      (Pure.TraitDeclId.Map.find_opt trait_impl.impl_trait.trait_decl_id
+         ctx.trans_trait_decls)
   in
   let builtin_info =
     let open ExtractBuiltin in

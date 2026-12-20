@@ -104,10 +104,15 @@ let has_outer_exit block =
   let visitor =
     object
       inherit [_] iter_statement as super
-      method! visit_Loop depth b = super#visit_Loop (depth + 1) b
-      method! visit_Return depth = if depth > 1 then raise Utils.Found
+      method! visit_Loop enclosing b =
+        super#visit_Loop (b :: enclosing) b
+      method! visit_Return enclosing =
+        match enclosing with
+        | [] -> ()
+        | [loop] when not (is_forward_label loop) -> ()
+        | _ -> raise Utils.Found
       method! visit_Break _ n = if n > 0 then raise Utils.Found
       method! visit_Continue _ n = if n > 0 then raise Utils.Found
     end
   in
-  try visitor#visit_block 0 block; false with Utils.Found -> true
+  try visitor#visit_block [] block; false with Utils.Found -> true

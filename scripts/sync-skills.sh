@@ -1,11 +1,10 @@
 #!/bin/bash
-# sync-skills.sh — Create skill symlinks for both Copilot CLI and Claude Code
+# sync-skills.sh — Create skill symlinks for Copilot CLI
 #
 # Source of truth: documentation/skills/*.instructions.md
 #
 # Creates:
 #   .github/skills/<name>/SKILL.md  → for Copilot CLI (/skills mechanism)
-#   .claude/skills/<name>/SKILL.md  → for Claude Code
 #
 # This script deletes ALL existing symlinks and regenerates them.
 # Run from the Aeneas repo root whenever you add, rename, or remove a skill file.
@@ -14,7 +13,6 @@ set -euo pipefail
 
 SKILLS_SRC="documentation/skills"
 COPILOT_DST=".github/skills"
-CLAUDE_DST=".claude/skills"
 
 if [ ! -d "$SKILLS_SRC" ]; then
   echo "Error: $SKILLS_SRC not found. Run this from the Aeneas repo root." >&2
@@ -41,7 +39,6 @@ sync_dir() {
 
   # Compute relative path depth from dst to repo root
   # .github/skills/<name>/SKILL.md → needs ../../../../documentation/skills/...
-  # .claude/skills/<name>/SKILL.md → needs ../../../../documentation/skills/...
   local depth
   depth=$(echo "$dst" | tr '/' '\n' | wc -l | tr -d ' ')
   # +1 for the <name> subdirectory
@@ -66,7 +63,6 @@ sync_dir() {
 }
 
 sync_dir "$COPILOT_DST" "Copilot"
-sync_dir "$CLAUDE_DST" "Claude"
 
 echo
-echo "Done. Verify with: ls .github/skills/ .claude/skills/"
+echo "Done. Verify with: ls .github/skills/"

@@ -21,11 +21,10 @@ description: One-line description of what this skill covers
 
 Both fields are required:
 - **`name`**: kebab-case identifier (e.g., `aeneas-lean-core`, `proof-patterns`)
-- **`description`**: concise summary, used by Copilot CLI and Claude to decide when
+- **`description`**: concise summary, used by Copilot CLI to decide when
   to load the skill
 
-This is required by the Copilot CLI `/skills` mechanism (`SKILL.md` format) and by
-Claude Code's skill discovery. Files without frontmatter will not be detected as skills.
+This is required by the Copilot CLI `/skills` mechanism (`SKILL.md` format). Files without frontmatter will not be detected as skills.
 
 ## Skill File Structure and Editing
 
@@ -33,16 +32,13 @@ Skill files are stored in `documentation/skills/` — this is the **source of tr
 They are shared with AI tools via symlinks:
 - **GitHub Copilot** reads custom instructions from `.github/instructions/` (directory
   symlink to `documentation/skills/`), and reads skills from `.github/skills/<name>/SKILL.md`.
-- **Claude Code** reads from `.claude/skills/<name>/SKILL.md`, where each `SKILL.md`
-  is a symlink to the corresponding file in `documentation/skills/`.
 
 **Always edit files in `documentation/skills/`.** Changes propagate automatically
 through the symlinks. **When adding, renaming, or removing a skill file**, run:
 ```bash
 bash scripts/sync-skills.sh
 ```
-This deletes all existing skill symlinks and regenerates them for both
-`.github/skills/` (Copilot) and `.claude/skills/` (Claude).
+This deletes all existing skill symlinks and regenerates them in `.github/skills/`.
 
 ## Validating Instruction Requests
 
@@ -128,9 +124,7 @@ in `aeneas-lean-core` and the "Proof Style Rules" in `aeneas-tactics-quickref`.
 Cross-references between skill files **MUST** use skill names (e.g.,
 `` the `aeneas-lean-core` skill file ``), **NOT** filenames (e.g.,
 `aeneas-lean-core.instructions.md`). This is more robust since skill files are
-served through both Copilot (`.github/skills/*/SKILL.md`) and Claude
-(`.claude/skills/*/SKILL.md`) via symlinks — the on-disk filename is an
-implementation detail that differs across delivery mechanisms.
+served through Copilot symlinks (`.github/skills/*/SKILL.md`).
 
 Examples:
 - ✅ `see the \`agent-fleet-management\` skill file`

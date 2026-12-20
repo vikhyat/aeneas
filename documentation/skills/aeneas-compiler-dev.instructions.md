@@ -35,6 +35,7 @@ For skill file editing rules (structure, symlinks, sync script), see the `skill-
 When modifying the Lean backend (files under `backends/lean/`), **always ask the user**
 whether the documentation and skill files need to be updated afterwards. The following
 may need updating:
+- `AGENTS.md` (project conventions)
 - `documentation/skills/*.instructions.md` (canonical skill files)
 - `documentation/*.md` (standalone documentation)
 - `docs/` (user-facing documentation)

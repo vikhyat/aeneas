@@ -103,11 +103,11 @@ let comp_seqs (file : string) (line : int) (span : Meta.span)
         (* End of the list of branches: there shouldn't be any expression remaining *)
         sanity_check file line span (el = []);
         []
-    | (resl, cf) :: ls ->
+    | (arity, cf) :: ls ->
         (* Split the list of expressions between:
            - the expressions for the current branch
            - the expressions for the remaining branches *)
-        let el0, el = Collections.List.split_at el (List.length resl) in
+        let el0, el = Collections.List.split_at el arity in
         (* Compute the expression for the current branch *)
         let e0 = cf el0 in
         (* Compute the expressions for the remaining branches *)
@@ -115,4 +115,4 @@ let comp_seqs (file : string) (line : int) (span : Meta.span)
         (* Concatenate *)
         e0 :: e
   in
-  (List.flatten (fst (List.split ls)), cc ls)
+  (List.concat_map fst ls, cc (List.map (fun (results, cf) -> (List.length results, cf)) ls))

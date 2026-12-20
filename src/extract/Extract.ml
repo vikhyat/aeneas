@@ -647,11 +647,17 @@ let extract_binop (span : Meta.span) (ctx : extraction_ctx)
         | Coq, _ -> "s" ^ binop_str
         | _ -> binop_str
       in
+      let decide = match backend (), binop with
+        | Lean, (Eq _ | Lt _ | Gt _ | Le _ | Ge _) -> true
+        | _ -> false
+      in
+      if decide then F.pp_print_string fmt "decide (";
       extract_expr ~inside:true arg0;
       F.pp_print_space fmt ();
       F.pp_print_string fmt binop_str;
       F.pp_print_space fmt ();
-      extract_expr ~inside:true arg1
+      extract_expr ~inside:true arg1;
+      if decide then F.pp_print_string fmt ")"
   | ( Lean,
       ( Add (OWrap, _)
       | Sub (OWrap, _)

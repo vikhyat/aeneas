@@ -549,7 +549,14 @@ class ['self] iter_eval_ctx_regular_order =
 (** Visitor to map the values in a context *)
 class ['self] map_eval_ctx =
   object (self : 'self)
-    inherit [_] map_env
+    inherit [_] map_env as super
+
+    (* Retain unchanged bindings across snapshots. Structural comparison
+       short-circuits shared metadata and includes the saved environments
+       deliberately omitted by derived equality. *)
+    method! visit_env_elem acc original =
+      let mapped = super#visit_env_elem acc original in
+      if Stdlib.compare mapped original = 0 then original else mapped
 
     method visit_eval_ctx : 'acc -> eval_ctx -> eval_ctx =
       fun acc ctx ->
@@ -560,9 +567,9 @@ class ['self] map_eval_ctx =
 (** The elements in an environment are in reverse order *)
 class ['self] map_eval_ctx_regular_order =
   object (self : 'self)
-    inherit [_] map_env
+    inherit [_] map_eval_ctx
 
-    method visit_eval_ctx : 'acc -> eval_ctx -> eval_ctx =
+    method! visit_eval_ctx : 'acc -> eval_ctx -> eval_ctx =
       fun acc ctx ->
         let env = List.rev (self#visit_env acc (List.rev ctx.env)) in
         { ctx with env }

@@ -534,6 +534,14 @@ and extract_trait_ref (span : Meta.span) (ctx : extraction_ctx)
   extract_trait_instance_id span ctx fmt no_params_tys ~inside tr.trait_decl_ref
     tr.trait_id
 
+and callback_generics name mutable_arg (args : generic_args) =
+  (* FnOnce(&mut A) -> B returns both B and the final A to the caller. *)
+  match args.types with
+  | [ self; arg; output ] when backend () = Lean && mutable_arg
+      && name = "core.ops.function.FnOnce" ->
+      { args with types = [ self; arg; mk_simpl_tuple_ty [ output; arg ] ] }
+  | _ -> args
+
 and extract_trait_decl_ref (span : Meta.span) (ctx : extraction_ctx)
     (fmt : F.formatter) (no_params_tys : TypeDeclId.TreeSet.t) ~(inside : bool)
     (tr : trait_decl_ref) : unit =
@@ -549,7 +557,8 @@ and extract_trait_decl_ref (span : Meta.span) (ctx : extraction_ctx)
   in
   (* There is something subtle here: the trait obligations for the implemented
      trait are put inside the parent clauses, so we must ignore them here *)
-  let generics = { tr.decl_generics with trait_refs = [] } in
+  let generics = callback_generics name tr.mutable_tuple_input
+      { tr.decl_generics with trait_refs = [] } in
   extract_generic_args span ctx fmt no_params_tys ~explicit generics;
   if use_brackets then F.pp_print_string fmt ")"
 
@@ -743,7 +752,8 @@ and extract_trait_clause_type (span : Meta.span) (ctx : extraction_ctx)
   F.pp_print_string fmt trait_name;
   (* let span = (TraitDeclId.Map.find clause.trait_id ctx.trans_trait_decls).span in
    *)
-  extract_generic_args span ctx fmt no_params_tys clause.generics
+  extract_generic_args span ctx fmt no_params_tys
+    (callback_generics trait_name clause.mutable_tuple_arg clause.generics)
 
 (** Compute the names for all the top-level identifiers used in a type
     definition (type name, variant names, field names, etc. but not type

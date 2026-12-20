@@ -82,7 +82,14 @@ and translate_trait_ref (span : Meta.span option) (translate_ty : T.ty -> ty)
 and translate_trait_decl_ref (span : Meta.span option)
     (translate_ty : T.ty -> ty) (tr : T.trait_decl_ref) : trait_decl_ref =
   let decl_generics = translate_generic_args span translate_ty tr.generics in
-  { trait_decl_id = tr.id; decl_generics }
+  (* Preserve the one-argument mutable callback shape before reference erasure. *)
+  let mutable_tuple_input =
+    match tr.generics.types with
+    | [ _; T.TAdt { builtin = Some TTuple; generics; _ }; _ ] ->
+        (match generics.types with [ T.TRef (_, _, RMut) ] -> true | _ -> false)
+    | _ -> false
+  in
+  { trait_decl_id = tr.id; decl_generics; mutable_tuple_input }
 
 and translate_fun_decl_ref (span : Meta.span option) (translate_ty : T.ty -> ty)
     (fr : T.fun_decl_ref) : fun_decl_ref =
@@ -210,7 +217,7 @@ let translate_trait_clause (span : Meta.span option) (clause : T.trait_param) :
     trait_param =
   let { T.clause_id; span = _; origin = _; trait } = clause in
   let trait = translate_region_binder (translate_strait_decl_ref span) trait in
-  { clause_id; trait_id = trait.trait_decl_id; generics = trait.decl_generics }
+  { mutable_tuple_arg = trait.mutable_tuple_input; clause_id; trait_id = trait.trait_decl_id; generics = trait.decl_generics }
 
 let translate_strait_type_constraint (span : Meta.span option)
     (ttc : T.trait_type_constraint) : trait_type_constraint =

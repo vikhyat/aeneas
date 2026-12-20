@@ -2539,7 +2539,7 @@ let mk_generic_args_of_params (mk_var : mk_var) (generics : generic_params) :
         {
           trait_id = Clause (mk_var.mk c.clause_id);
           trait_decl_ref =
-            { trait_decl_id = c.trait_id; decl_generics = c.generics };
+            { mutable_tuple_input = c.mutable_tuple_arg; trait_decl_id = c.trait_id; decl_generics = c.generics };
         })
       generics.trait_clauses
   in

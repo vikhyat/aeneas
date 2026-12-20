@@ -598,6 +598,7 @@ and fun_decl_ref = {
 }
 
 and trait_decl_ref = {
+  mutable_tuple_input : bool;
   trait_decl_id : trait_decl_id;
   decl_generics : generic_args; (* The name: annoying field collisions... *)
 }
@@ -614,6 +615,7 @@ and generic_args = {
 }
 
 and trait_param = {
+  mutable_tuple_arg : bool;
   clause_id : trait_clause_id;
   trait_id : trait_decl_id;
   generics : generic_args;

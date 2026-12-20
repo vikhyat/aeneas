@@ -147,11 +147,16 @@ let convert_value_to_abstractions (span : Meta.span) (abs_kind : abs_kind)
     | VAdt { variant_id = _; fields } -> List.iter to_abs fields
     | VBorrow bc -> (
         let _, ref_ty, kind = ty_as_ref v.ty in
-        [%cassert] span (ty_no_regions ref_ty)
-          "Nested borrows are not supported yet";
         match bc with
         | VSharedBorrow (bid, sid) ->
-            (* Push a region abstraction for this borrow *)
+            (* The outer shared loan keeps its payload live. Its internal
+               lifetimes are not owned by this new abstraction. *)
+            let _, ref_ty =
+              ty_refresh_regions (Some span) ctx.fresh_region_id ref_ty
+            in
+            [%cassert] span
+              (not (ty_has_mut_borrows ctx.type_ctx.type_infos ref_ty))
+              "Nested mutable borrows are not supported yet";
             let rid = ctx.fresh_region_id () in
             let ty = TRef (RVar (Free rid), ref_ty, kind) in
             let value = ABorrow (ASharedBorrow (PNone, bid, sid)) in
@@ -160,6 +165,8 @@ let convert_value_to_abstractions (span : Meta.span) (abs_kind : abs_kind)
             let ev_in = Some (mk_etuple ~borrow_proj:false []) in
             push_abs (RVar (Free rid)) [ value ] ev_out ev_in
         | VMutBorrow (bid, bv) ->
+            [%cassert] span (ty_no_regions ref_ty)
+              "Nested borrows are not supported yet";
             (* We don't support nested borrows for now *)
             [%cassert] span
               (not (value_has_borrows (Some span) ctx bv.value))
@@ -238,7 +245,12 @@ let convert_value_to_abstractions (span : Meta.span) (abs_kind : abs_kind)
                   EProjBorrows
                     { proj = { sv_id = sv.sv_id; proj_ty = ty }; loans = [] } )
             in
-            let output = { value = output; ty } in
+            let output =
+              if ty_has_mut_borrow_for_region_in_set ctx.type_ctx.type_infos
+                   (RegionSet.singleton r) ty
+              then { value = output; ty }
+              else mk_simpl_etuple ~borrow_proj:true []
+            in
             let input = { value = EValue (ctx.env, v); ty } in
             (* *)
             push_abs r [ nv ] (Some output) (Some input))
@@ -357,8 +369,12 @@ let convert_value_to_output_avalues (span : Meta.span) (ctx : eval_ctx)
                 EProjBorrows
                   { proj = { sv_id = sv.sv_id; proj_ty }; loans = [] } )
           in
-          let output = { value = output; ty = proj_ty } in
-          (* *)
+          let output =
+            if ty_has_mut_borrow_for_region_in_set ctx.type_ctx.type_infos
+                 regions proj_ty
+            then { value = output; ty = proj_ty }
+            else mk_eignored (Some (ctx.env, v)) proj_ty
+          in
           ([ nv ], output)
         else ([], mk_eignored (Some (ctx.env, v)) proj_ty)
     | _ -> [%internal_error] span
@@ -658,7 +674,9 @@ let tavalue_split_marker (span : Meta.span) (ctx : eval_ctx) (av : tavalue) :
       | ASharedLoan (pm, bids, sv, child) ->
           [%sanity_check] span (is_aignored child.value);
           [%sanity_check] span
-            (not (value_has_borrows (Some span) ctx sv.value));
+            (match sv.value with
+             | VBorrow (VSharedBorrow _) -> true
+             | _ -> not (value_has_borrows (Some span) ctx sv.value));
           let mk_value pm =
             { av with value = ALoan (ASharedLoan (pm, bids, sv, child)) }
           in
@@ -2122,6 +2140,28 @@ let merge_abstractions (span : Meta.span) (abs_kind : abs_kind)
     "avalues after removing markers:\n"
     ^ String.concat "\n" (List.map (tavalue_to_string ctx) avalues)];
 
+  (* Two disjoint read-only projections of the same symbolic value may
+     become the same projection when their regions are merged. Retain
+     one dependency for the combined lifetime. Mutable projections and
+     projectors with children must remain distinct. *)
+  let avalues =
+    let keep seen pm (proj : symbolic_proj) =
+      if ty_has_mut_borrows ctx.type_ctx.type_infos proj.proj_ty then true
+      else
+        let norm_proj_ty = normalize_proj_ty regions.owned proj.proj_ty in
+        let key = { pm; sv_id = proj.sv_id; norm_proj_ty } in
+        if MarkedNormSymbProjSet.mem key !seen then false
+        else (seen := MarkedNormSymbProjSet.add key !seen; true)
+    in
+    let loans = ref MarkedNormSymbProjSet.empty in
+    let borrows = ref MarkedNormSymbProjSet.empty in
+    List.filter (fun (v : tavalue) ->
+      match v.value with
+      | ASymbolic (pm, AProjBorrows { proj; loans = [] }) -> keep borrows pm proj
+      | ASymbolic (pm, AProjLoans { proj; consumed = []; borrows = [] }) ->
+          keep loans pm proj
+      | _ -> true) avalues
+  in
   (* Merge the expressions used for the pure translation. *)
   let cont = merge_abs_conts span ctx ~with_abs_conts abs0 abs1 in
 
@@ -2316,6 +2356,17 @@ let merge_into_first_abstraction (span : Meta.span) (abs_kind : abs_kind)
 
   (* Update the environment: replace the abstraction 0 with the result of the merge,
      remove the abstraction 1 *)
+  (* Merging can move a parent past its children. Redirect both
+     incoming parent edges throughout the environment before replacing
+     the groups, including children after the replacement point. *)
+  let ctx =
+    ctx_map_abs (fun (a : abs) ->
+      let parents = a.parents in
+      if AbsId.Set.mem abs_id0 parents || AbsId.Set.mem abs_id1 parents then
+        let parents = AbsId.Set.remove abs_id0 (AbsId.Set.remove abs_id1 parents) in
+        { a with parents = AbsId.Set.add nabs.abs_id parents }
+      else a) ctx
+  in
   let ctx = fst (ctx_subst_abs span ctx abs_id0 nabs) in
   let ctx = fst (ctx_remove_abs span ctx abs_id1) in
 

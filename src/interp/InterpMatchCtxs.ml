@@ -195,15 +195,17 @@ let compute_abs_borrows_loans_maps (span : Meta.span) (explore : abs -> bool)
             [%cassert] span (is_aignored child.value) "Not implemented yet";
             [%cassert] span (is_aignored given_back.value) "Not implemented yet"
         | AEndedSharedLoan (sv, child) ->
-            (* TODO: there may be a problem here, because we need the marker which was
-               in [ASharedLoan] to explore the shared value and register its borrows.
-               For now we check that there are no loans/borrows inside. *)
-            [%cassert] span
-              (not (tvalue_has_loans_or_borrows (Some span) ctx sv))
-              "Not implemented yet";
+            (* The outer loan is gone, but shared references in the value
+               still have to be registered with their individual ids. *)
+            self#visit_tvalue (abs, pm) sv;
             self#visit_tavalue (abs, pm) child
 
-      (** Make sure we don't register the ignored ids *)
+      method! visit_borrow_content (abs, pm) bc =
+        match bc with
+        | VSharedBorrow (bid, sid) -> register_borrow_id abs pm bid (Some sid)
+        | VMutBorrow _ | VReservedMutBorrow _ ->
+            [%craise] span "Mutable borrow in a shared loan payload"
+
       method! visit_aborrow_content (abs, pm) bc =
         [%sanity_check] span (pm = PNone);
         match bc with
@@ -548,12 +550,20 @@ module MakeMatcher (M : PrimMatcher) : Matcher = struct
         (* TODO: maybe we should enforce that the ids are always exactly the same -
            without matching *)
         match (lc0, lc1) with
+        | AEndedSharedLoan (sv0, av0), AEndedSharedLoan (sv1, av1) ->
+            let sv = match_rec sv0 sv1 in
+            let child = match_arec av0 av1 in
+            { value = ALoan (AEndedSharedLoan (sv, child)); ty }
         | ASharedLoan (pm0, id0, sv0, av0), ASharedLoan (pm1, id1, sv1, av1) ->
             [%ldebug "shared loans"];
             let sv = match_rec sv0 sv1 in
             let av = match_arec av0 av1 in
             [%sanity_check_recover] M.recover M.span
-              (not (value_has_borrows sv.value));
+              (match sv.value with
+               | VSymbolic s ->
+                   not (ty_has_mut_borrows ctx0.type_ctx.type_infos s.sv_ty)
+               | VBorrow (VSharedBorrow _) -> true
+               | _ -> not (value_has_borrows sv.value));
             M.match_ashared_loans match_rec ctx0 ctx1 v0.ty pm0 id0 sv0 av0
               v1.ty pm1 id1 sv1 av1 ty sv av
         | AMutLoan (pm0, id0, av0), AMutLoan (pm1, id1, av1) ->
@@ -563,11 +573,11 @@ module MakeMatcher (M : PrimMatcher) : Matcher = struct
             [%ldebug "mut loans: matched children values"];
             M.match_amut_loans match_rec ctx0 ctx1 v0.ty pm0 id0 av0 v1.ty pm1
               id1 av1 ty av
-        | AIgnoredMutLoan _, AIgnoredMutLoan _
-        | AIgnoredSharedLoan _, AIgnoredSharedLoan _ ->
-            (* Those should have been filtered when destructuring the abstractions -
-               they are necessary only when there are nested borrows *)
+        | AIgnoredMutLoan _, AIgnoredMutLoan _ ->
             [%craise_recover] M.recover M.span "Unreachable"
+        | AIgnoredSharedLoan a, AIgnoredSharedLoan b ->
+            let child = match_arec a b in
+            { value = ALoan (AIgnoredSharedLoan child); ty }
         | _ -> [%craise_recover] M.recover M.span "Unreachable")
     | ASymbolic (pm0, proj0), ASymbolic (pm1, proj1) -> begin
         [%ldebug "Matching symbolic avalues"];
@@ -577,6 +587,11 @@ module MakeMatcher (M : PrimMatcher) : Matcher = struct
             let proj_ty = M.match_rtys ctx0 ctx1 proj0.proj_ty proj1.proj_ty in
             M.match_aproj_borrows match_rec ctx0 ctx1 v0.ty pm0 pborrows0 v1.ty
               pm1 pborrows1 ty proj_ty
+        | AEndedProjLoans { consumed = []; borrows = []; _ },
+          AEndedProjLoans { consumed = []; borrows = []; _ }
+          when pm0 = pm1 && proj0 = proj1 ->
+            (* Only provenance remains. No child projections need matching. *)
+            { value = v0.value; ty }
         | ( AProjLoans ({ proj = proj0; _ } as ploans0),
             AProjLoans ({ proj = proj1; _ } as ploans1) ) ->
             let proj_ty = M.match_rtys ctx0 ctx1 proj0.proj_ty proj1.proj_ty in
@@ -1394,9 +1409,35 @@ module MakeJoinMatcher (S : MatchJoinState) : PrimMatcher = struct
           then [ RStatic ]
           else []
         in
+        (* Preserve parent edges between projections of the same
+           symbolic value. Their region ids are fresh on both sides,
+           so match projections by the positions of the owned regions. *)
+        let groups = List.map (fun r ->
+          (RegionSet.singleton r, ctx0.fresh_abs_id ())) regions in
+        let dependencies ctx sid =
+          let projected = ref [] in
+          if List.length groups > 1 then
+            env_iter_abs (fun abs ->
+              List.iter (fun (v : tavalue) ->
+                match v.value with
+                | ASymbolic (_, AProjLoans { proj; _ }) when proj.sv_id = sid ->
+                    let key = normalize_proj_ty abs.regions.owned proj.proj_ty in
+                    List.iter (fun (owned, id) ->
+                      if normalize_proj_ty owned proj_ty = key then
+                        projected := (abs, id) :: !projected) groups
+                | _ -> ()) abs.avalues) ctx.env;
+          fun id ->
+            List.fold_left (fun acc ((child : abs), target) ->
+              if target <> id then acc else
+                List.fold_left (fun acc ((parent : abs), source) ->
+                  if source <> id && AbsId.Set.mem parent.abs_id child.parents
+                  then AbsId.Set.add source acc else acc) acc !projected)
+              AbsId.Set.empty !projected
+        in
+        let left = dependencies ctx0 sv0.sv_id in
+        let right = dependencies ctx1 sv1.sv_id in
         List.iter
-          (fun r ->
-            let owned = RegionSet.singleton r in
+          (fun (owned, abs_id) ->
             (* The abstraction expression continuation *)
             let cont : abs_cont option =
               if S.with_abs_conts then
@@ -1441,10 +1482,10 @@ module MakeJoinMatcher (S : MatchJoinState) : PrimMatcher = struct
             (* Create the abstraction *)
             let abs =
               {
-                abs_id = ctx0.fresh_abs_id ();
+                abs_id;
                 kind = S.fresh_abs_kind;
                 can_end = true;
-                parents = AbsId.Set.empty;
+                parents = AbsId.Set.union (left abs_id) (right abs_id);
                 regions = { owned };
                 ended_subabs = AbsLevelSet.empty;
                 avalues;
@@ -1452,7 +1493,7 @@ module MakeJoinMatcher (S : MatchJoinState) : PrimMatcher = struct
               }
             in
             push_abs abs)
-          regions;
+          groups;
         svj)
       else
         (* Otherwise we simply introduce a fresh symbolic value, or reuse a
@@ -1479,6 +1520,13 @@ module MakeJoinMatcher (S : MatchJoinState) : PrimMatcher = struct
   let match_bottom_with_other (_ : tvalue_matcher) (ctx0 : eval_ctx)
       (ctx1 : eval_ctx) ~(bottom_is_left : bool) (v : tvalue) : tvalue =
     let value_is_left = not bottom_is_left in
+    (* A temporary mutable reference to an iterator can die at a join.
+       Give its current value back before dropping the dead local. *)
+    (match v.value with
+    | VBorrow (VMutBorrow (bid, child)) when ty_has_erased_regions child.ty ->
+        raise (ValueMatchFailure
+          (if value_is_left then LoanInLeft bid else LoanInRight bid))
+    | _ -> ());
     (* If there are outer loans in the non-bottom value, raise an exception.
        Otherwise, convert it to an abstraction and return [Bottom].
     *)
@@ -1511,6 +1559,8 @@ module MakeJoinMatcher (S : MatchJoinState) : PrimMatcher = struct
   let match_shared_loan_with_other (match_rec : tvalue_matcher)
       (ctx0 : eval_ctx) (_ctx1 : eval_ctx) ~(loan_is_left : bool) (ty : ety)
       (lid : loan_id) (shared_value : tvalue) (other : tvalue) : tvalue =
+    if ty_has_erased_regions ty then
+      raise (ValueMatchFailure (if loan_is_left then LoanInLeft lid else LoanInRight lid));
     (* Sanity checks *)
     [%cassert_recover] S.recover span
       (not (ety_has_nested_borrows (Some span) ctx0.type_ctx.type_infos ty))
@@ -1591,6 +1641,10 @@ module MakeJoinMatcher (S : MatchJoinState) : PrimMatcher = struct
   let match_mut_loan_with_other (_match_rec : tvalue_matcher) (ctx0 : eval_ctx)
       (ctx1 : eval_ctx) ~(loan_is_left : bool) (ty : ety) (lid : loan_id)
       (other : tvalue) : tvalue =
+    (* The ignored child of a fresh abstraction needs a regionful type.
+       End the one-sided loan and retry with its returned value instead. *)
+    if ty_has_erased_regions ty then
+      raise (ValueMatchFailure (if loan_is_left then LoanInLeft lid else LoanInRight lid));
     (* Sanity checks *)
     [%cassert_recover] S.recover span
       (not (ety_has_nested_borrows (Some span) ctx0.type_ctx.type_infos ty))

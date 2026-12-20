@@ -83,17 +83,63 @@ let lower_outer_exits (body : expr_body) =
     List.map (fun (_, p) -> set span p false) !exits
     @ ({ st with kind = Loop loop } :: List.map dispatch !exits)
   in
+  (* A linear continuation with one incoming edge belongs on that
+     edge. Otherwise joining all loop exits first can discard a value
+     initialized only on the path which actually runs the continuation. *)
+  let sink_tail loop tail =
+    (* Stop at the first cleanup. Retiring a live local before the
+       exit is dispatched can lose it on the other paths. *)
+    let rec split acc = function
+      | ({ kind = (Loop _ | Switch _ | Break _ | Continue _ | Return
+                   | Drop _); _ } :: _) as rest -> (List.rev acc, rest)
+      | st :: rest -> split (st :: acc) rest
+      | [] -> (List.rev acc, [])
+    in
+    let prefix, rest = split [] tail in
+    let count = ref 0 and escapes = ref false in
+    let scan = object
+      inherit [_] iter_statement as super
+      method! visit_Loop d b = super#visit_Loop (d + 1) b
+      method! visit_Break d n =
+        if n = d then incr count else if n > d then escapes := true
+      method! visit_Continue d n = if n > d then escapes := true
+      method! visit_Return _ = escapes := true
+    end in
+    (* Leave simple assignments outside, avoiding extra loop outputs
+       when there is no call consuming a path-local borrow. *)
+    if List.exists (fun (st : statement) ->
+      match st.kind with Call _ -> true | _ -> false) prefix then
+      scan#visit_block 0 loop;
+    if !count <> 1 || not !escapes then (loop, tail)
+    else
+      let sink = object (self)
+        inherit [_] map_statement_base as super
+        method! visit_Loop d b = super#visit_Loop (d + 1) b
+        method! visit_block d b =
+          let update (st : statement) =
+            match st.kind with
+            | Break n when n = d -> prefix @ [st]
+            | _ -> [self#visit_statement d st]
+          in
+          { b with statements = List.concat_map update b.statements }
+      end in
+      (sink#visit_block 0 loop, rest)
+  in
   let visitor =
     object (self)
       inherit [_] map_statement_base
       method! visit_block () b =
-        let update st =
-          let st = self#visit_statement () st in
-          match st.kind with
-          | Loop loop when not (is_forward_label loop) -> lower st loop
-          | _ -> [st]
+        let rec update = function
+          | [] -> []
+          | st :: rest ->
+              let st = self#visit_statement () st in
+              match st.kind with
+              | Loop loop when not (is_forward_label loop) ->
+                  let loop, rest = sink_tail loop rest in
+                  lower st loop @ update rest
+              | _ -> st :: update rest
         in
-        { b with statements = List.concat_map update b.statements }
+        { b with statements = update b.statements }
     end
   in
   let block = visitor#visit_block () body.body in

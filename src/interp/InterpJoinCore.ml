@@ -742,7 +742,11 @@ let tavalue_add_marker (span : Meta.span) (ctx : eval_ctx) (pm : proj_marker)
   let obj =
     object
       inherit [_] map_tavalue as super
-      method! visit_borrow_content _ _ = [%craise] span "Unexpected borrow"
+      (* A concrete shared reference in the payload travels with its
+         enclosing loan. Only the enclosing abstract loan takes a marker. *)
+      method! visit_borrow_content _ = function
+        | VSharedBorrow _ as bc -> bc
+        | _ -> [%craise] span "Unexpected mutable borrow"
       method! visit_loan_content _ _ = [%craise] span "Unexpected loan"
 
       method! visit_proj_marker _ pm =
@@ -862,6 +866,14 @@ let compute_fixed_abs_ids (ctx0 : eval_ctx) (ctx1 : eval_ctx) : AbsId.Set.t =
   let abs0 = ctx_get_abs ctx0 in
   let abs1 = ctx_get_abs ctx1 in
   let abs_ids = AbsId.Set.inter aids0 aids1 in
+  (* Refreshing a parent id changes the child even when its values
+     compare equal. Keep only groups closed under parent dependencies. *)
+  let rec close ids =
+    let next = AbsId.Set.filter (fun id ->
+      AbsId.Set.subset (AbsId.Map.find id abs0).parents ids) ids in
+    if AbsId.Set.equal next ids then ids else close next
+  in
+  close (
   AbsId.Set.filter
     (fun aid ->
       let a0 = AbsId.Map.find aid abs0 in
@@ -870,4 +882,4 @@ let compute_fixed_abs_ids (ctx0 : eval_ctx) (ctx1 : eval_ctx) : AbsId.Set.t =
          might remove/add continuations while the presence/absence shouldn't
          have an impact on the way we match/unify contexts. *)
       { a0 with cont = None } = { a1 with cont = None })
-    abs_ids
+    abs_ids)

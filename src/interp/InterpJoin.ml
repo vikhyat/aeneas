@@ -1287,6 +1287,11 @@ let destructure_shared_loans (span : Meta.span) (fixed_aids : AbsId.Set.t) :
                 let given_back, avl1 = destructure_avalue abs given_back in
                 ( AEndedMutLoan { child; given_back; given_back_meta },
                   avl0 @ avl1 )
+            | AEndedSharedLoan ({ value = VBorrow (VSharedBorrow _); _ }, child) ->
+                (* The alias in a retired payload is no longer reachable.
+                   Preserve independent projections in the child. *)
+                let child, avl = destructure_avalue abs child in
+                (AIgnoredSharedLoan child, avl)
             | AEndedSharedLoan (sv, child) ->
                 let sv, avl0 = destructure_value abs sv in
                 let child, avl1 = destructure_avalue abs child in
@@ -1318,7 +1323,9 @@ let destructure_shared_loans (span : Meta.span) (fixed_aids : AbsId.Set.t) :
                 (* Shouldn't find ended borrows in live abstractions *)
                 [%internal_error] span
             | AEndedIgnoredMutBorrow _ -> (bc, [])
-            | AProjSharedBorrow _ -> [%craise] span "Not implemented"
+            (* No concrete payload to split. The abstraction pass owns
+               the projected shared borrow ids. *)
+            | AProjSharedBorrow _ -> (bc, [])
           in
           (ABorrow bc, avl)
       | ASymbolic _ | AIgnored _ -> (av.value, [])

@@ -236,11 +236,13 @@ let translate_trait_decl (ctx : Contexts.decls_ctx) (trait_decl : A.trait_decl)
     List.map
       (fun ((type_id, t) : T.AssocTypeId.id * A.trait_assoc_ty T.binder) ->
         [%cassert] span
-          (t.binder_params = TypesUtils.empty_generic_params)
+          ({ t.binder_params with regions = [] } = TypesUtils.empty_generic_params)
           "Can not extract trait associated types with parameters";
+        [%cassert] span (t.binder_params.regions <> [] || t.binder_value.implied_clauses = [])
+          "Associated type evidence is unsupported";
         let t = t.binder_value in
-        [%cassert] span (t.implied_clauses = [])
-          "Can not extract trait associated types with implied trait clauses";
+        (* A lifetime-only family has one erased field. Uses of associated
+           evidence (ItemClause) remain unsupported and fail translation. *)
         (type_id, t.name))
       (T.AssocTypeId.Map.to_list types)
   in
@@ -289,7 +291,7 @@ let translate_trait_impl (ctx : Contexts.decls_ctx) (trait_impl : A.trait_impl)
     generics = llbc_generics;
     implied_trait_refs;
     consts;
-    types = _;
+    types;
     methods;
     is_unsafe = _;
     is_negative = _;
@@ -324,8 +326,16 @@ let translate_trait_impl (ctx : Contexts.decls_ctx) (trait_impl : A.trait_impl)
         (const_id, name, translate_global_decl_ref span translate_ty gref))
       (T.AssocConstId.Map.to_list consts)
   in
-  (* We checked that there were no types in the trait declaration already. *)
-  let types = [] in
+  let types =
+    T.AssocTypeId.Map.to_list types
+    |> List.map (fun (id, (t : T.trait_assoc_ty_impl T.binder)) ->
+        [%cassert_opt_span] span
+          ({ t.binder_params with regions = [] } = TypesUtils.empty_generic_params)
+          "Only lifetime parameters are supported on associated types";
+        let name = Charon.GAstUtils.get_assoc_type_name ctx.crate
+          trait_impl.impl_trait.id id in
+        (id, name, translate_ty t.binder_value.value))
+  in
   let methods =
     List.map
       (fun ((method_id, m) : TraitMethodId.id * T.fun_decl_ref T.binder) ->

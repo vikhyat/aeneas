@@ -1158,7 +1158,10 @@ let lookup_intersecting_aproj_borrows_opt (span : Meta.span)
   let check_add_proj_borrows (is_shared : bool) (abs : abs) (level : abs_level)
       (proj' : symbolic_proj) =
     if
-      proj_borrows_intersects_proj_loans span ctx
+      (* A projected shared borrow is retained for synthesis after its
+         level ends. It no longer prevents ending the original loan. *)
+      not (is_shared && AbsLevelSet.mem level abs.ended_subabs)
+      && proj_borrows_intersects_proj_loans span ctx
         (abs.regions.owned, proj'.sv_id, proj'.proj_ty)
         (regions, proj.sv_id, proj.proj_ty)
     then

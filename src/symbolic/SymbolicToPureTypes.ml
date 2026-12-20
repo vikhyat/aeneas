@@ -190,7 +190,7 @@ let rec translate_sty (span : Meta.span option) (ty : T.ty) : ty =
   | TTraitType (trait_ref, type_name, generics) ->
       let trait_ref = translate_strait_ref span trait_ref in
       [%cassert_opt_span] span
-        (generics = TypesUtils.empty_generic_args)
+        ({ generics with regions = [] } = TypesUtils.empty_generic_args)
         "Unimplemented";
       TTraitType (trait_ref, type_name)
   | TFnDef _ | TFnPtr _ ->
@@ -397,7 +397,7 @@ let rec translate_fwd_ty (span : Meta.span option) (decls_ctx : C.decls_ctx)
       TAdt (TBuiltin (TRawPtr mut), generics)
   | TTraitType (trait_ref, type_name, generics) ->
       [%cassert_opt_span] span
-        (generics = TypesUtils.empty_generic_args)
+        ({ generics with regions = [] } = TypesUtils.empty_generic_args)
         "Unimplemented";
       let trait_ref = translate_fwd_trait_ref span decls_ctx trait_ref in
       TTraitType (trait_ref, type_name)
@@ -542,7 +542,7 @@ and compute_back_ty_num_levels (span : Meta.span option)
         [%sanity_check_opt_span] span
           (TypesUtils.trait_ref_kind_is_local_clause_or_builtin trait_ref.kind);
         [%cassert_opt_span] span
-          (generics = TypesUtils.empty_generic_args)
+          ({ generics with regions = [] } = TypesUtils.empty_generic_args)
           "Unimplemented";
         save_count outer_regions
     | TFnDef item when closed_fn_item item -> save_count outer_regions
@@ -678,7 +678,7 @@ and translate_back_ty_aux (span : Meta.span option) (decls_ctx : C.decls_ctx)
         [%sanity_check_opt_span] span
           (TypesUtils.trait_ref_kind_is_local_clause_or_builtin trait_ref.kind);
         [%cassert_opt_span] span
-          (generics = TypesUtils.empty_generic_args)
+          ({ generics with regions = [] } = TypesUtils.empty_generic_args)
           "Unimplemented";
         stop outer_regions ty
     | TFnDef item when closed_fn_item item -> stop outer_regions ty
@@ -1112,7 +1112,7 @@ and translate_trait_method_sig (decls_ctx : C.decls_ctx)
       (generic_args_of_params trait_generics)
       (bound_generic_args_of_params method_generics)
   in
-  let subst = make_subst_from_generics flat_sig.generics generics in
+  let subst = make_subst_from_generics_for_trait flat_sig.generics Self generics in
   let inputs = List.map (ty_substitute subst) flat_sig.inputs in
   let output = ty_substitute subst flat_sig.output in
 

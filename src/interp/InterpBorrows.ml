@@ -1204,6 +1204,10 @@ and end_abs_aux (config : config) (span : Meta.span) ~(snapshots : bool)
       [%ltrace
         "abs not found (already ended): " ^ AbsId.to_string abs_id ^ "\n"];
       (ctx, fun e -> e)
+  | Some abs when AbsLevelSet.mem level abs.ended_subabs ->
+      (* An earlier dependency already ended this level. The enclosing
+         abstraction can remain live until its own loans are returned. *)
+      (ctx, fun e -> e)
   | Some abs ->
       (* Check that we can end the abstraction.
 
@@ -2006,18 +2010,13 @@ let destructure_abs (span : Meta.span) (abs_kind : abs_kind) ~(can_end : bool)
             (* Simply explore the child *)
             list_avalues 0 push_fail child_av
         | AEndedSharedLoan (sv, child_av) ->
-            (* We don't support nested borrows for now *)
+            (* A dead outer loan still carries any projections of the
+               inner value. Preserve those independently of its layout. *)
             [%cassert] span
-              (not
-                 (ty_has_borrows (Some span) ctx.type_ctx.type_infos child_av.ty))
-              "Nested borrows are not supported yet";
-            (* Explore the shared value *)
-            (* Destructure the shared value *)
-            let avl, _ =
-              if destructure_shared_values then list_values sv else ([], sv)
-            in
-            (* Explore the child *)
-            list_avalues 0 push_fail child_av;
+              (not (value_has_mut_borrows (Some span) ctx sv.value))
+              "Mutable borrow in an ended shared loan";
+            let avl, _ = list_values sv in
+            list_avalues allow_borrows push child_av;
             (* Push the avalues introduced because we decomposed the inner loans
                in the shared value - see the ASharedLoan case *)
             List.iter push avl
@@ -2025,14 +2024,11 @@ let destructure_abs (span : Meta.span) (abs_kind : abs_kind) ~(can_end : bool)
             { child = child_av; given_back = _; given_back_meta = _ }
         | AEndedIgnoredMutLoan
             { child = child_av; given_back = _; given_back_meta = _ }
+            -> list_avalues 0 push_fail child_av
         | AIgnoredSharedLoan child_av ->
-            (* We don't support nested borrows for now *)
-            [%cassert] span
-              (not
-                 (ty_has_borrows (Some span) ctx.type_ctx.type_infos child_av.ty))
-              "Nested borrows are not supported yet";
-            (* Simply explore the child *)
-            list_avalues 0 push_fail child_av)
+            (* No loan here. Preserve the actual projections in the child
+               rather than rejecting a type that could contain references. *)
+            list_avalues allow_borrows push child_av)
     | ABorrow bc -> (
         (* Sanity check - rem.: may be redundant with [push_fail] *)
         [%sanity_check] span (allow_borrows > 0);
@@ -2064,11 +2060,21 @@ let destructure_abs (span : Meta.span) (abs_kind : abs_kind) ~(can_end : bool)
             list_avalues allow_borrows push_avalue child_av;
             list_avalues allow_borrows push_avalue given_back
         | AProjSharedBorrow asb ->
-            (* We don't support nested borrows *)
-            [%cassert] span (asb = [])
-              "Found a case of unsupported nested borrows";
-            (* Nothing specific to do *)
-            ()
+            List.iter (function
+              | AsbBorrow (bid, sid) ->
+                  let sv = lookup_shared_value span ctx.env bid in
+                  [%cassert] span (ty_no_regions sv.ty)
+                    "Projected shared borrow has a nested payload";
+                  let ty = TRef (abs_pick_region span abs0, sv.ty, RShared) in
+                  push { value = ABorrow (ASharedBorrow (PNone, bid, sid)); ty }
+              | AsbProjReborrows { sv_id; proj_ty } ->
+                  (* A purely shared projection has no write-back. Keep
+                     the original symbolic source and projected regions. *)
+                  [%cassert] span
+                    (not (ty_has_mut_borrows ctx.type_ctx.type_infos proj_ty))
+                    "Mutable symbolic reborrow in an abstraction";
+                  push (ValuesUtils.mk_aproj_borrows PNone sv_id proj_ty))
+              asb
         | AEndedMutBorrow _ | AEndedSharedBorrow ->
             (* If we get there it means the abstraction ended: it should not
                be in the context anymore (if we end *one* borrow in an abstraction,
@@ -2127,9 +2133,12 @@ let destructure_abs (span : Meta.span) (abs_kind : abs_kind) ~(can_end : bool)
            meaning we can't read x any more (but we can write to x).
         *)
         ([], v)
-    | VBorrow _ ->
-        (* We don't support nested borrows for now *)
-        [%craise] span "Unreachable"
+    | VBorrow (VSharedBorrow _) ->
+        (* The alias belongs to this payload. A live loan retains the
+           payload, while an ended loan releases this copy. Independent
+           copies retain their own shared borrow ids. *)
+        ([], v)
+    | VBorrow _ -> [%craise] span "Mutable borrow in a shared payload"
     | VLoan lc -> (
         match lc with
         | VSharedLoan (bids, sv) ->
@@ -2290,29 +2299,26 @@ let abs_mut_borrows_loans_in_fixed span (ctx : eval_ctx)
     end
   in
 
+  let check_loan bid =
+    match fst (ctx_lookup_loan span ek_all bid ctx) with
+    | AbsId id when AbsId.Set.mem id fixed_abs_ids -> raise Found
+    | _ -> ()
+  in
   let visit_borrows =
     object
       inherit [_] iter_eval_ctx as super
 
-      method! visit_borrow_content _ _ =
-        (* We can get there through shared loans: let's just ignore it for now
-           (this function should be used to explore abstractions which don't
-           have remaining loans - see its use below) *)
-        [%internal_error] span
+      method! visit_borrow_content env bc =
+        (* Shared loan payloads may contain concrete borrows. *)
+        (match bc with
+        | VMutBorrow (bid, _) | VReservedMutBorrow (bid, _) -> check_loan bid
+        | VSharedBorrow _ -> ());
+        super#visit_borrow_content env bc
 
       method! visit_aborrow_content env lc =
         super#visit_aborrow_content env lc;
         match lc with
-        | AMutBorrow (_, bid, _) ->
-            (* Lookup the loan *)
-            let abs_or_var, _ = ctx_lookup_loan span ek_all bid ctx in
-            begin
-              match abs_or_var with
-              | AbsId abs_id ->
-                  if AbsId.Set.mem abs_id fixed_abs_ids then raise Found else ()
-              | LocalId _ | DummyVarId _ -> ()
-            end;
-            super#visit_aborrow_content env lc
+        | AMutBorrow (_, bid, _) -> check_loan bid
         | ASharedBorrow _
         | AIgnoredMutBorrow _
         | AEndedMutBorrow _

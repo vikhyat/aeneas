@@ -2081,7 +2081,43 @@ let fix_closure_lifetimes (crate : crate) (f : fun_decl) : fun_decl =
         | _ -> None)
     | _ -> None
   in
+  (* In a by-value closure the tuple argument may supply the return
+     lifetime, even through an aggregate. Only consider one shared input
+     lifetime and one otherwise unbound output, never a mutable reference. *)
+  let shared_region ty =
+    let shared = ref false in
+    let regions = ref RegionSet.empty in
+    let visitor = object
+      inherit [_] iter_ty as super
+      method! visit_TRef env r ty k =
+        if k = RMut || !shared then raise Utils.Found;
+        shared := true;
+        super#visit_TRef env r ty k
+      method! visit_region _ r = regions := RegionSet.add r !regions
+    end in
+    try
+      visitor#visit_ty () ty;
+      match RegionSet.elements !regions with
+      | [RVar (Free _ as r)] when !shared -> Some r
+      | _ -> None
+    with Utils.Found -> None
+  in
   match f.signature.inputs with
+  | [TAdt { id; generics; builtin = None }; args]
+    when (match TypeDeclId.Map.find_opt id crate.type_decls with
+      | Some { src = ClosureType _; _ } -> true
+      | _ -> false) -> (
+      match shared_region args, shared_region f.signature.output with
+      | Some input, Some out when input <> out && f.generics.outlives = [] ->
+          let decl = TypeDeclId.Map.find id crate.type_decls in
+          let fields = Substitute.type_decl_get_instantiated_variants_fields_types
+            f.item_meta.span decl generics |> List.concat_map snd in
+          if List.exists (fun ty -> ty_has_regions_in_pred_aux None (fun r -> r = RVar out) ty) fields then f else
+          let subst = { Substitute.empty_subst with
+            r_subst = (fun r -> RVar (if r = out then input else r)) } in
+          let output = Substitute.ty_substitute subst f.signature.output in
+          { f with signature = { f.signature with output } }
+      | _ -> f)
   | [] -> f
   | first_input :: _ -> (
       match (find_input_region first_input, f.signature.output) with

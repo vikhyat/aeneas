@@ -81,7 +81,10 @@ let rec apply_proj_borrows_on_shared_borrow (span : Meta.span) (ctx : eval_ctx)
           else asb
         in
         asb
-    | VLoan _, _ -> [%craise] span "Unreachable"
+    | VLoan (VSharedLoan (_, shared)), _ ->
+        (* An existing shared loan does not hide the borrows in its payload. *)
+        apply_proj_borrows_on_shared_borrow span ctx regions shared ty
+    | VLoan (VMutLoan _), _ -> [%craise] span "Unreachable"
     | VSymbolic s, _ ->
         [%ldebug "symbolic"];
         (* Check that the projection doesn't contain ended regions *)

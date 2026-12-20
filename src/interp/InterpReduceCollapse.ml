@@ -43,7 +43,15 @@ let eliminate_shared_loans (span : Meta.span) (ctx : eval_ctx) : eval_ctx =
   in
   let update_abs (abs : abs) : abs =
     (* Only update the non-frozen abstractions *)
-    if abs.can_end then update_loans#visit_abs () abs else abs
+    if abs.can_end then
+      let keep (v : tavalue) =
+        match v.value with
+        | ALoan (ASharedLoan (_, id, { value = VBorrow (VSharedBorrow _); _ }, child))
+          when is_aignored child.value -> BorrowId.Set.mem id shared_borrows
+        | _ -> true
+      in
+      update_loans#visit_abs () { abs with avalues = List.filter keep abs.avalues }
+    else abs
   in
   let ctx = ctx_map_abs update_abs ctx in
 
@@ -727,6 +735,7 @@ let reduce_ctx_with_markers (merge_funs : merge_duplicates_funcs option)
       (Map : Collections.Map)
       (Set : Collections.Set with type elt = Map.key)
       (Marked : sig
+        val internal_alias : abs -> Map.key -> bool
         val get_marker : Map.key -> proj_marker
         val get_borrow_to_abs : abs_borrows_loans_maps -> AbsId.Set.t Map.t
         val get_to_loans : abs_borrows_loans_maps -> Set.t AbsId.Map.t
@@ -763,6 +772,15 @@ let reduce_ctx_with_markers (merge_funs : merge_duplicates_funcs option)
         | None -> (* Nothing to to *) None
         | Some abs_ids1 -> (
             (* We need to merge *)
+            (* A shared loan can contain a reference to a second loan
+               in this group. Keep both loans and the reference, but only
+               merge with other groups that depend on the loan. *)
+            let abs_ids1 =
+              if AbsId.Set.mem abs_id0 abs_ids1
+                 && Marked.internal_alias (ctx_lookup_abs ctx.ctx abs_id0) loan
+              then AbsId.Set.remove abs_id0 abs_ids1
+              else abs_ids1
+            in
             match AbsId.Set.elements abs_ids1 with
             | [] -> None
             | abs_id1 :: _ ->
@@ -802,6 +820,13 @@ let reduce_ctx_with_markers (merge_funs : merge_duplicates_funcs option)
   let module IterMergeConcrete =
     IterMerge (MarkedBorrowId.Map) (MarkedBorrowId.Set)
       (struct
+        let internal_alias abs (pm, id) =
+          List.exists (fun (v : tavalue) ->
+            match v.value with
+            | ALoan (ASharedLoan (marker, outer,
+                { value = VBorrow (VSharedBorrow (inner, _)); _ }, _)) ->
+                pm = marker && outer <> id && inner = id
+            | _ -> false) abs.avalues
         let get_marker (pm, _) = pm
         let get_borrow_to_abs info = info.non_unique_borrow_to_abs
         let get_to_loans info = info.abs_to_loans
@@ -811,6 +836,7 @@ let reduce_ctx_with_markers (merge_funs : merge_duplicates_funcs option)
   let module IterMergeSymbolic =
     IterMerge (MarkedNormSymbProj.Map) (MarkedNormSymbProj.Set)
       (struct
+        let internal_alias _ _ = false
         let get_marker (proj : marked_norm_symb_proj) = proj.pm
         let get_borrow_to_abs info = info.borrow_proj_to_abs
         let get_to_loans info = info.abs_to_loan_projs
@@ -1238,14 +1264,19 @@ let mk_collapse_ctx_merge_duplicate_funs (span : Meta.span)
        This time we need to also merge the shared values. We rely on the
        join matcher [JM] to do so.
     *)
-    [%sanity_check] span
-      (not (value_has_loans_or_borrows (Some span) ctx sv0.value));
-    [%sanity_check] span
-      (not (value_has_loans_or_borrows (Some span) ctx sv1.value));
-
     let ty = ty0 in
     let child = child0 in
-    let sv = M.match_tvalues ctx ctx sv0 sv1 in
+    let sv =
+      match sv0.value, sv1.value with
+      | VBorrow (VSharedBorrow (id0, _)), VBorrow (VSharedBorrow (id1, _))
+        when id0 = id1 && sv0.ty = sv1.ty -> sv0
+      | _ ->
+          [%cassert_recover] recoverable span
+            (not (value_has_loans_or_borrows (Some span) ctx sv0.value ||
+                  value_has_loans_or_borrows (Some span) ctx sv1.value))
+            "Cannot collapse different nested loan targets";
+          M.match_tvalues ctx ctx sv0 sv1
+    in
     let value = ALoan (ASharedLoan (PNone, ids, sv, child)) in
     { value; ty }
   in
@@ -1323,14 +1354,8 @@ let merge_into_first_abstraction (span : Meta.span) (abs_kind : abs_kind)
   InterpAbs.merge_into_first_abstraction span abs_kind ~can_end ~with_abs_conts
     (Some merge_funs) ctx aid0 aid1
 
-(** Check whether a non-frozen region abstraction contains a shared loan whose
-    shared value contains concrete borrows.
-
-    The collapse doesn't support this case: when computing the maps from
-    abstractions to borrows/loans (see
-    {!InterpMatchCtxs.compute_abs_borrows_loans_maps}) we can't register such
-    borrows. We use this function to fail early with a recoverable error in
-    {!collapse_ctx}. *)
+(** Only a direct shared reference can travel with its enclosing loan.
+    Other payloads containing borrows still require a separate projection. *)
 let ctx_has_borrows_in_shared_loans_of_non_frozen_abs (ctx : eval_ctx) : bool =
   let frozen = ctx_get_frozen_abs_set ctx in
   let has_borrows =
@@ -1345,6 +1370,7 @@ let ctx_has_borrows_in_shared_loans_of_non_frozen_abs (ctx : eval_ctx) : bool =
 
       method! visit_aloan_content env lc =
         (match lc with
+        | ASharedLoan (_, _, { value = VBorrow (VSharedBorrow _); _ }, _) -> ()
         | ASharedLoan (_, _, sv, _) -> has_borrows#visit_tvalue () sv
         | _ -> ());
         super#visit_aloan_content env lc

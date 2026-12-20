@@ -84,6 +84,7 @@
   LeanKeywords
   LlbcAst
   LlbcAstUtils
+  LoopControl
   LlbcOfJson
   Logging
   EmitJson

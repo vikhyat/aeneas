@@ -796,6 +796,26 @@ and eval_statement_raw (config : config) (st : statement) : stl_cm_fun =
   | Continue i -> ([ (ctx, Continue i) ], cf_singleton __FILE__ __LINE__ st.span)
   | StorageLive _ | Nop ->
       ([ (ctx, Unit) ], cf_singleton __FILE__ __LINE__ st.span)
+  | Loop body when LoopControl.is_forward_label body ->
+      (* A forward jump ends at its matching label. Other exits keep their
+         own contexts and consume exactly one level of nesting. *)
+      let results, cf = eval_block config body ctx in
+      let leave (ctx, result) =
+        let result = match result with
+          | Break 0 -> Unit
+          | Break n -> Break (n - 1)
+          | Continue n when n > 0 -> Continue (n - 1)
+          | Return | Panic -> result
+          | Continue _ | Unit -> [%internal_error] st.span
+        in
+        (ctx, result)
+      in
+      let results = List.map leave results in
+      if config.mode = SymbolicMode && List.for_all (fun (_, r) -> r = Unit) results
+      then
+        (try eval_switch_with_join config st.span cf ctx results
+         with Errors.RFailure -> (results, cf))
+      else (results, cf)
   | Loop loop_body ->
       let eval_loop_body = eval_block config loop_body in
       InterpLoops.eval_loop config st.span eval_loop_body ctx

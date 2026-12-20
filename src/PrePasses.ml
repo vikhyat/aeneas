@@ -695,6 +695,8 @@ let update_loops (crate : crate) (f : fun_decl) : fun_decl =
   (* Map  *)
   let body =
     match f.body with
+    | StructuredBody body when LoopControl.has_outer_exit body.body ->
+        StructuredBody (LoopControl.lower_outer_exits body)
     | StructuredBody body ->
         StructuredBody { body with body = visitor#visit_block 0 body.body }
     | other -> other

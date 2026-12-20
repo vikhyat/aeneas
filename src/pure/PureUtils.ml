@@ -150,6 +150,12 @@ class ['self] scoped_map_expr =
   object (self : 'self)
     inherit [_] map_expr
 
+    (* Opening and closing term binders only changes occurrences in
+       expressions. Share immutable types, names and binder patterns. *)
+    method! visit_ty _ ty = ty
+    method! visit_qualif _ q = q
+    method! visit_tpat _ pat = pat
+
     method! visit_Switch scope e body =
       let e = self#visit_texpr scope e in
       let body =

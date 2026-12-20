@@ -297,17 +297,16 @@ let convert_value_to_output_avalues (span : Meta.span) (ctx : eval_ctx)
             value = EAdt { borrow_proj = true; variant_id; fields = outputs };
             ty = proj_ty;
           } )
-    | VBorrow bc, TRef (rid, ref_ty, kind) ->
+    | VBorrow bc, TRef (rid, ref_ty, _) ->
         [%cassert] span (ty_no_regions ref_ty)
           "Nested borrows are not supported yet";
         if keep_region rid then
           match bc with
           | VSharedBorrow (bid, sid) ->
-              (* Push a region abstraction for this borrow *)
-              let rid = ctx.fresh_region_id () in
-              let ty = TRef (RVar (Free rid), ref_ty, kind) in
+              (* This projection belongs to the region selected by keep_region.
+                 Allocating an unrelated region here breaks context matching. *)
               let value = ABorrow (ASharedBorrow (pm, bid, sid)) in
-              let value : tavalue = { value; ty } in
+              let value : tavalue = { value; ty = proj_ty } in
               let ev = mk_etuple ~borrow_proj:true [] in
               ([ value ], ev)
           | VMutBorrow (bid, bv) ->

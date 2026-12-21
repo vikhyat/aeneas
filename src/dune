@@ -65,6 +65,10 @@
   FunsAnalysis
   GitVersion
   Identifiers
+  TransferGraph
+  JoinGraph
+  ExitGraph
+  WritebackGraph
   InterpAbs
   InterpBorrowsCore
   InterpBorrows

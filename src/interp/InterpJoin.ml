@@ -1764,6 +1764,7 @@ let match_ctx_with_target (config : config) (span : Meta.span)
            (sid, v))
          input_svalues)
   in
+  let requested_abs = input_abs in
   let input_abs =
     let aid_map =
       AbsId.Map.of_list (AbsId.InjSubst.bindings src_to_joined_maps.aid_map)
@@ -1776,6 +1777,12 @@ let match_ctx_with_target (config : config) (span : Meta.span)
            | Some joined_id -> (input_aid, ctx_lookup_abs joined_ctx joined_id))
          input_abs)
   in
+
+  if !TransferGraph.directory <> "" then (
+    JoinGraph.values input_svalues src_to_joined_maps.sid_to_value_map
+      joined_symbolic_to_tgt_value input_values;
+    JoinGraph.abstractions requested_abs src_to_joined_maps.aid_map joined_ctx
+      input_abs);
 
   [%ltrace
     "Input values:\n"

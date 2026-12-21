@@ -884,7 +884,12 @@ let give_back_concrete (span : Meta.span) (l : unique_borrow_id)
       [%sanity_check] span
         (Option.is_some (ctx_lookup_loan_opt span sanity_ek l' ctx));
       (* Update the context *)
-      give_back_value span l' tv ctx
+      let updated = give_back_value span l' tv ctx in
+      if !TransferGraph.directory <> "" then (
+        match l with
+        | UMut request -> WritebackGraph.write 0 request l' tv ctx.env updated.env
+        | UShared _ -> failwith "Shared request returned mutable content");
+      updated
   | Concrete (VSharedBorrow (bid, l') | VReservedMutBorrow (bid, l')) ->
       (* Sanity check *)
       [%sanity_check] span (UShared (bid, l') = l);
@@ -1480,7 +1485,10 @@ and end_abs_borrows (config : config) (span : Meta.span) ~(snapshots : bool)
             in
             (* Give the value back *)
             let sv = mk_tvalue_from_symbolic_value sv in
-            give_back_value span bid sv ctx
+            let updated = give_back_value span bid sv ctx in
+            if !TransferGraph.directory <> "" then
+              WritebackGraph.write 1 bid meta.bid sv ctx.env updated.env;
+            updated
         | ASharedBorrow (pm, bid, sid) ->
             [%sanity_check] span (pm = PNone);
             (* Replace the shared borrow to account for the fact it ended *)
@@ -1555,7 +1563,10 @@ and end_abs_borrows (config : config) (span : Meta.span) ~(snapshots : bool)
             | Ok (ctx, _) ->
                 (* Give the value back - note that the mut borrow was below a
                  * shared borrow: the value is thus unchanged *)
-                give_back_value span bid v ctx)
+                let updated = give_back_value span bid v ctx in
+                if !TransferGraph.directory <> "" then
+                  WritebackGraph.write 2 bid bid v ctx.env updated.env;
+                updated)
         | VReservedMutBorrow _ -> [%craise] span "Unreachable"
       in
       (* Reexplore *)

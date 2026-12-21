@@ -164,6 +164,7 @@ let eval_assertion (config : config) (span : Meta.span) (assertion : assertion)
     | VSymbolic sv ->
         [%sanity_check] span (config.mode = SymbolicMode);
         [%sanity_check] span (sv.sv_ty = TScalar TBool);
+        ExitGraph.terminal 5 ctx;
         (* We continue the execution as if the test had succeeded, and thus
          * perform the symbolic expansion: sv ~~> true.
          * We will of course synthesize an assertion in the generated code
@@ -312,6 +313,12 @@ let pop_frame (config : config) (span : Meta.span) ~(pop_locals : bool)
     ^ eval_ctx_to_string ~span:(Some span) ctx];
 
   (* Move the return value out of the return variable *)
+  let ownership =
+    if !TransferGraph.directory <> "" && pop_return_value then
+      Some (ctx_lookup_var_value span ctx LocalId.zero,
+            ExitGraph.snapshot ~return_slot:true ctx None)
+    else None
+  in
   let v, ctx, cc1 = move_return_value config span pop_return_value ctx in
   let cc = cc_comp cc cc1 in
   (* Check that the return value is valid (i.e., it doesn't contain the bottom value) *)
@@ -336,6 +343,14 @@ let pop_frame (config : config) (span : Meta.span) ~(pop_locals : bool)
   in
   let env = pop ctx.env in
   let ctx = { ctx with env } in
+  Option.iter
+    (fun (source, before) ->
+      (* Intern the result structurally in this pair. 0 identifies the
+         original value and 1 a distinct value, including a missing one. *)
+      let label = if Some source = v then 0 else 1 in
+      let after = ExitGraph.snapshot ~return_slot:false ctx v in
+      ExitGraph.emit 4 (26 :: 0 :: 0 :: before) (26 :: label :: 0 :: after))
+    ownership;
   (* Return *)
   (v, ctx, cc)
 
@@ -678,7 +693,18 @@ let rec eval_statement (config : config) (st : statement) : stl_cm_fun =
   Invariants.check_invariants st.span ctx;
 
   (* Evaluate the statement *)
-  comp cc (eval_statement_raw config st ctx)
+  let results, synth = eval_statement_raw config st ctx in
+  (if !TransferGraph.directory <> "" then
+     match st.kind with
+     | Panic _ | UnwindTerminate _ | UndefinedBehavior | Return ->
+         let actual = List.map (fun (_, edge) ->
+           match edge with Panic -> 1 | Return -> 2 | _ -> 3) results in
+         let expected = match st.kind, config.mode with
+           | Return, _ -> 2 | _, ConcreteMode -> 1 | _ -> 0 in
+         TransferGraph.emit ("terminal " ^
+           String.concat " " (List.map string_of_int (expected :: actual)))
+     | _ -> ());
+  comp cc (results, synth)
 
 and eval_statement_list (config : config) span (stmts : statement list) :
     stl_cm_fun =
@@ -763,7 +789,9 @@ and eval_statement_raw (config : config) (st : statement) : stl_cm_fun =
           ^ eval_ctx_to_string ~span:(Some st.span) ctx];
         let (ctx, res), cf_assign =
           match res with
-          | Error EPanic -> ((ctx, Panic), fun e -> e)
+          | Error EPanic ->
+              ExitGraph.terminal 3 ctx;
+              ((ctx, Panic), fun e -> e)
           | Ok rv ->
               (* Update the synthesized AST - here we store additional span-information.
                  We do it only in specific cases (it is not always useful, and
@@ -821,15 +849,20 @@ and eval_statement_raw (config : config) (st : statement) : stl_cm_fun =
       ([ (ctx, Unit) ], cc_singleton __FILE__ __LINE__ st.span cc)
   | Assert (assertion, _on_failure, _) ->
       let (ctx, res), cc = eval_assertion config st.span assertion ctx in
+      if res = Panic then ExitGraph.terminal 3 ctx;
       ([ (ctx, res) ], cc_singleton __FILE__ __LINE__ st.span cc)
   | Call (call, dest, _) -> eval_function_call config st.span call dest ctx
   | Panic _ | UnwindTerminate _ | UndefinedBehavior ->
+      ExitGraph.terminal
+        (match st.kind with Panic _ -> 0 | UnwindTerminate _ -> 1 | _ -> 2) ctx;
       (* Evaluate to a panic only if the execution is concrete, otherwise we stop
          evaluating there and synthesize a [panic] node in the symbolic AST. *)
       if config.mode = ConcreteMode then
         ([ (ctx, Panic) ], cf_singleton __FILE__ __LINE__ st.span)
       else ([], cf_empty __FILE__ __LINE__ st.span SA.Panic)
-  | Return -> ([ (ctx, Return) ], cf_singleton __FILE__ __LINE__ st.span)
+  | Return ->
+      ExitGraph.terminal 6 ctx;
+      ([ (ctx, Return) ], cf_singleton __FILE__ __LINE__ st.span)
   | UnwindResume -> [%craise] st.span "unwinding is not supported by Aeneas"
   | Break i -> ([ (ctx, Break i) ], cf_singleton __FILE__ __LINE__ st.span)
   | Continue i -> ([ (ctx, Continue i) ], cf_singleton __FILE__ __LINE__ st.span)
@@ -1254,11 +1287,17 @@ and eval_switch_with_join ?mixed (config : config) (span : Meta.span)
           (values : symbolic_value_id list) : tvalue list =
         List.map (fun id -> SymbolicValueId.Map.find id map) values
       in
+      let by_value, by_abs = output_values, output_abs in
       let output_values =
         reorder_output_values output_values output_svalue_ids
       in
       let output_abs = reorder_output_abs output_abs output_abs_ids in
 
+      if !TransferGraph.directory <> "" then (
+        JoinGraph.order 6 SymbolicValueId.to_int
+          (SymbolicValueId.Map.bindings by_value) output_svalue_ids output_values;
+        JoinGraph.order 7 AbsId.to_int
+          (AbsId.Map.bindings by_abs) output_abs_ids output_abs);
       (* Generate the let expression *)
       cf (SA.Join (S.expression_context ctx, output_values, output_abs))
     in
@@ -1304,6 +1343,23 @@ and eval_switch_with_join ?mixed (config : config) (span : Meta.span)
               let branches, next_expr =
                 assemble_mixed_join span layout resl terminals
               in
+              if !TransferGraph.directory <> "" then (
+                (* Preserve sharing without hashing entire continuations. *)
+                let seen = ref [] in
+                let atom e =
+                  match List.find_opt (fun (x, _) -> x == e) !seen with
+                  | Some (_, id) -> id
+                  | None ->
+                      let id = List.length !seen in
+                      seen := (e, id) :: !seen;
+                      id
+                in
+                let edge = function Unit -> 0 | Break _ | Continue _ -> 1
+                  | _ -> failwith "Unknown mixed exit" in
+                let output = function SA.OuterExit e -> 2 * atom e + 1
+                  | e -> 2 * atom e in
+                JoinGraph.emit 8 [List.map edge layout; List.map atom resl;
+                  List.map atom terminals; List.map output branches; [atom next_expr]]);
               bind ~mixed_exits:true (cf branches) next_expr
       in
       (results, synthesize))

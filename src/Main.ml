@@ -188,6 +188,8 @@ let () =
          2 with '-mark-ids s1,s2', or '-mark-ids s@1, s@2. The supported \
          prefixes are: 's' (symbolic value id), 'b' (borrow id), 'a' \
          (abstraction id), 'r' (region id), 'f' (pure free variable id)." );
+      ("-transfer-graphs", Arg.Set_string TransferGraph.directory,
+       " Record symbolic ownership transitions in a fresh directory (sequential)");
       ("-ownership-graphs", Arg.Set_string PrePasses.ownership_dir,
        " Record changed functions and ownership witnesses in a fresh directory");
       ("-loop-graphs-only",
@@ -290,6 +292,7 @@ let () =
   let filenames = ref [] in
   let add_filename f = filenames := f :: !filenames in
   Arg.parse spec add_filename usage;
+  if !TransferGraph.directory <> "" then parallel := false;
   let fail (print_doc : bool) =
     if print_doc then print_string usage;
     exit 1
@@ -819,4 +822,4 @@ let () =
              (Unix.gettimeofday () -. start_time)));
 
       (* *)
-      if has_errors then exit 1
+      if has_errors then exit 1 else TransferGraph.finish ()

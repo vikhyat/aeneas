@@ -259,6 +259,8 @@ let eval_loop_symbolic_synthesize_loop_body (config : config) (span : span)
             let break_values =
               List.map ValuesUtils.mk_tvalue_from_symbolic_value output_svalues
             in
+            if !TransferGraph.directory <> "" then
+              JoinGraph.single_break output_svalues break_values break_abs output_abs;
             cc (SA.LoopBreak
                   (SynthesizeSymbolic.expression_context output_ctx, loop_id,
                    break_values, break_abs))
@@ -288,10 +290,16 @@ let eval_loop_symbolic_synthesize_loop_body (config : config) (span : span)
               ^ "\n\n-break_input_abs:\n"
               ^ Print.list_to_string AbsId.to_string break_input_abs];
             (* Reorder the input values and the abstractions *)
+            let by_value, by_abs = input_values, input_abs in
             let input_values =
               reorder_input_values input_values break_input_svalues
             in
             let input_abs = reorder_input_abs input_abs break_input_abs in
+            if !TransferGraph.directory <> "" then (
+              JoinGraph.order 4 SymbolicValueId.to_int
+                (SymbolicValueId.Map.bindings by_value) break_input_svalues input_values;
+              JoinGraph.order 5 AbsId.to_int
+                (AbsId.Map.bindings by_abs) break_input_abs input_abs);
             (* Create the symbolic expression *)
             cc (SA.LoopBreak
                   (SynthesizeSymbolic.expression_context tgt_ctx, loop_id,
@@ -312,8 +320,14 @@ let eval_loop_symbolic_synthesize_loop_body (config : config) (span : span)
           match_ctx_with_target config span WithCont fixed_aids fixed_dids
             fp_input_abs fp_input_svalues fp_ctx ~recoverable:false ctx
         in
+        let by_value, by_abs = input_values, input_abs in
         let input_values = reorder_input_values input_values fp_input_svalues in
         let input_abs = reorder_input_abs input_abs fp_input_abs in
+        if !TransferGraph.directory <> "" then (
+          JoinGraph.order 2 SymbolicValueId.to_int
+            (SymbolicValueId.Map.bindings by_value) fp_input_svalues input_values;
+          JoinGraph.order 3 AbsId.to_int
+            (AbsId.Map.bindings by_abs) fp_input_abs input_abs);
         let e =
           cc (SA.LoopContinue
                 (SynthesizeSymbolic.expression_context tgt_ctx, loop_id,
@@ -438,6 +452,13 @@ let eval_loop_symbolic (config : config) (span : span)
   in
 
   [%ltrace "matched the fixed-point context with the original context."];
+
+  if !TransferGraph.directory <> "" then (
+    let keys bindings to_int = List.map (fun (k, _) -> to_int k) bindings in
+    JoinGraph.emit 10 [List.map SymbolicValueId.to_int fp_input_svalue_ids;
+      keys (SymbolicValueId.Map.bindings input_values) SymbolicValueId.to_int;
+      List.map AbsId.to_int input_abs_ids_list;
+      keys (AbsId.Map.bindings input_abs) AbsId.to_int]);
 
   (* Synthesize the loop body *)
   let break_info', loop_body =

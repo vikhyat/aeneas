@@ -200,6 +200,11 @@ let compute_loop_entry_fixed_point (config : config) (span : Meta.span)
         InterpReduceCollapse.reduce_ctx config span ~with_abs_conts:false
           (Loop loop_id) fixed_aids fixed_dids ctx1
       in
+      (* Reduction can leave a borrow-only abstraction after its last
+         loan disappears. Close these before comparing loop headers. *)
+      let ctx1, _ =
+        InterpBorrows.simplify_dummy_values_useless_abs config span ctx1
+      in
       (* Debug *)
       [%ltrace
         "after reducing the joined context (fixed_aids: "

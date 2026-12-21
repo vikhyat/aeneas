@@ -1144,7 +1144,7 @@ type looked_up_aproj_borrows = {
     otherwise ignore.
 
     This is a helper function. *)
-let lookup_intersecting_aproj_borrows_opt (span : Meta.span)
+let lookup_intersecting_aproj_borrows_opt ?(marker = PNone) (span : Meta.span)
     (lookup_shared : bool) (regions : region_set) (proj : symbolic_proj)
     (ctx : eval_ctx) : looked_up_aproj_borrows option =
   let shared_projs = ref [] in
@@ -1190,6 +1190,10 @@ let lookup_intersecting_aproj_borrows_opt (span : Meta.span)
               let is_shared = true in
               check_add_proj_borrows is_shared abs lvl proj'
         else ()
+
+      method! visit_ASymbolic env pm proj =
+        if ValuesUtils.proj_markers_intersect marker pm then
+          super#visit_ASymbolic env pm proj
 
       method! visit_aproj abs sproj =
         (let abs, lvl = Option.get abs in
@@ -1514,13 +1518,13 @@ let lookup_aproj_loans_opt (span : Meta.span) (abs_id : AbsId.id)
   let found = ref None in
   let set_found x =
     (* There is at most one projector which corresponds to the description *)
-    [%sanity_check] span (Option.is_none !found);
+    [%cassert] span (Option.is_none !found) "Ambiguous loan projector";
     found := Some x
   in
   let found_eproj = ref None in
   let set_found_eproj x =
     (* There is at most one projector which corresponds to the description *)
-    [%sanity_check] span (Option.is_none !found_eproj);
+    [%cassert] span (Option.is_none !found_eproj) "Ambiguous continuation loan";
     found_eproj := Some x
   in
   (* The visitor *)

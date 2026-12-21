@@ -43,13 +43,14 @@ let lower_outer_exits (body : expr_body) =
   in
   let lower (st : statement) loop =
     let exits = ref [] in
-    let redirect depth span target =
+    let redirect ?(assignments = []) depth span target =
+      let action = (target, assignments) in
       let place =
-        match List.assoc_opt target !exits with
+        match List.assoc_opt action !exits with
         | Some p -> p
         | None ->
             let p = fresh span in
-            exits := (target, p) :: !exits;
+            exits := (action, p) :: !exits;
             p
       in
       [ set span place true; stmt span (Break depth) ]
@@ -66,19 +67,33 @@ let lower_outer_exits (body : expr_body) =
             | Return -> redirect depth s.span Return
             | _ -> [ self#visit_statement depth s ]
           in
-          { b with statements = List.concat_map update b.statements }
+          (* A literal written only on an escaping edge may be
+             uninitialized on every other edge. Keep it with that exit
+             when lifting the dispatch out of the loop. Only a direct
+             scalar store can move without carrying a value or a loan. *)
+          let rec walk acc = function
+            | ( { kind = Assign ({ kind = PlaceLocal _; ty = (TScalar _ as ty) },
+                                Use (Constant { kind = (CBool _ | CInteger _ | CChar _ | CFloat _);
+                                                ty = rhs }, _)); _ } as store )
+              :: { kind = Break n; span; _ } :: tail when n > depth && ty = rhs ->
+                let exit = redirect ~assignments:[store] depth span (Break (n - depth - 1)) in
+                walk (List.rev_append exit acc) tail
+            | s :: tail -> walk (List.rev_append (update s) acc) tail
+            | [] -> List.rev acc
+          in
+          { b with statements = walk [] b.statements }
       end
     in
     let loop = rewrite#visit_block 0 loop in
     let span = st.span in
-    let dispatch (kind, place) =
+    let dispatch ((kind, assignments), place) =
       let block statements = { span; block_id = BlockId.zero; statements } in
       let data =
         { scrutinee = SwitchValue (Move place);
           branches = [flag true, BranchId.zero; flag false, BranchId.of_int 1];
           fallback = None }
       in
-      stmt span (Switch (data, [block [stmt span kind]; block []]))
+      stmt span (Switch (data, [block (assignments @ [stmt span kind]); block []]))
     in
     List.map (fun (_, p) -> set span p false) !exits
     @ ({ st with kind = Loop loop } :: List.map dispatch !exits)

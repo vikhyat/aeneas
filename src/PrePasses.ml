@@ -2214,6 +2214,60 @@ let fix_closure_signature_regions (crate : crate) (f : fun_decl) : fun_decl =
       else f
   | _ -> f
 
+(* A compiler temporary holding a shared reference often lives to the
+   end of the function even though its only read immediately follows
+   its definition. End it after that read. This does not end copies of
+   the reference held by the destination. *)
+let shorten_reference_temporaries (_ : crate) (f : fun_decl) : fun_decl =
+  match f.body with
+  | StructuredBody body ->
+      let counts = Hashtbl.create 32 in
+      let count = object
+        inherit [_] iter_statement as super
+        method! visit_statement () st =
+          match st.kind with
+          | StorageDead _ | StorageLive _ -> ()
+          | _ -> super#visit_statement () st
+        method! visit_local_id () id =
+          Hashtbl.replace counts id (1 + Option.value ~default:0
+            (Hashtbl.find_opt counts id))
+      end in
+      count#visit_block () body.body;
+      let used_once (first : statement) (second : statement) =
+        match first.kind, second.kind with
+        | (Assign (dest, _) | Call (_, dest, _)),
+          Assign (_, (Use ((Read src | Copy (src, _)), _)
+                     | RvRef ({ kind = PlaceProjection (src, Deref); _ },
+                              BShared, _))) -> (
+            match dest.kind, dest.ty, src.kind with
+            | PlaceLocal id, TRef (_, _, RShared), PlaceLocal id'
+              when id = id' && LocalId.to_int id > body.locals.arg_count &&
+                   Hashtbl.find_opt counts id = Some 2 -> Some id
+            | _ -> None)
+        | _ -> None
+      in
+      let rec update acc prev = function
+        | [] -> List.rev acc
+        | st :: rest ->
+            let acc = st :: acc in
+            let acc =
+              match Option.bind prev (fun p -> used_once p st), rest with
+              | None, _ -> acc
+              | Some id, { kind = StorageDead next; _ } :: _ when id = next -> acc
+              | Some id, _ ->
+                  { st with kind = StorageDead id; comments_before = [] } :: acc
+            in
+            update acc (Some st) rest
+      in
+      let visitor = object
+        inherit [_] map_statement_base as super
+        method! visit_block env b =
+          super#visit_block env { b with statements = update [] None b.statements }
+      end in
+      { f with body = StructuredBody
+          { body with body = visitor#visit_block () body.body } }
+  | _ -> f
+
 (** Replace the reads of anonymous constants (i.e., the promoted constants) with
     calls to their initializers. Ex.:
 
@@ -2465,6 +2519,7 @@ let apply_passes (crate : crate) : crate =
         remove_shallow_borrows_storage_live_dead );
       ("simplify_panics", simplify_panics);
       ("decompose_global_accesses", decompose_global_accesses);
+      ("shorten_reference_temporaries", shorten_reference_temporaries);
       ("refresh_statement_ids", refresh_statement_ids);
     ]
   in

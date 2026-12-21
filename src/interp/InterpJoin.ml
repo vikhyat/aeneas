@@ -655,6 +655,54 @@ let refresh_non_fixed_abs_ids (_span : Meta.span) (fixed_aids : AbsId.Set.t)
   let ctx = visitor#visit_eval_ctx () ctx in
   (ctx, !fresh_map)
 
+(* A region which ended in one branch may still have an owner in
+   the other. Before unioning the dead sets, give the live branch a
+   distinct name. A bound lifetime is scoped to its binder. *)
+let separate_live_regions span recoverable fixed (ctx : eval_ctx) (other : eval_ctx) =
+  let ended = other.ended_regions in
+  let conflicts = RegionId.Set.diff ended ctx.ended_regions in
+  let renaming = ref RegionId.Map.empty in
+  env_iter_abs (fun abs ->
+    let owned = region_set_get_region_ids abs.regions.owned in
+    RegionId.Set.iter (fun id ->
+      if RegionId.Set.mem id conflicts && not (RegionId.Map.mem id !renaming)
+      then renaming := RegionId.Map.add id (ctx.fresh_region_id ()) !renaming)
+      owned) ctx.env;
+  if RegionId.Map.is_empty !renaming then ctx
+  else
+    let other_ids, _ = compute_ctx_ids other in
+    (* Saved environments form a DAG. Detect changes on the active
+       edges we visit, without recursively comparing historical snapshots. *)
+    let changed = ref 0 in
+    let rename id =
+      match RegionId.Map.find_opt id !renaming with
+      | None -> id
+      | Some fresh -> incr changed; fresh
+    in
+    let visitor = object
+      inherit [_] map_env as super
+      method! visit_abs () abs =
+        let before = !changed in
+        let copy = super#visit_abs () abs in
+        if not abs.can_end || AbsId.Set.mem abs.abs_id fixed then
+          [%cassert_recover] recoverable span (before = !changed)
+            "A fixed abstraction has a branch-dependent lifetime";
+        if before = !changed then abs else copy
+      method! visit_symbolic_value () sv =
+        let before = !changed in
+        let copy = super#visit_symbolic_value () sv in
+        [%cassert_recover] recoverable span
+          (before = !changed || not (SymbolicValueId.Set.mem sv.sv_id other_ids.sids))
+          "A shared symbolic input has a branch-dependent lifetime";
+        if before = !changed then sv else copy
+      method! visit_region_param _ rp = rp
+      method! visit_region_id _ id = rename id
+      method! visit_RVar _ = function
+        | Free id -> RVar (Free (rename id))
+        | Bound _ as var -> RVar var
+    end in
+    { ctx with env = visitor#visit_env () ctx.env }
+
 let join_ctxs (span : Meta.span) (fresh_abs_kind : abs_kind)
     ~(recoverable : bool) ~(with_abs_conts : bool) (ctx0 : eval_ctx)
     (ctx1 : eval_ctx) : join_info_or_update =
@@ -674,10 +722,12 @@ let join_ctxs (span : Meta.span) (fresh_abs_kind : abs_kind)
        - we mark the region abstractions with left/right markers
        - we lift the dummy values into region abstractions and mark them as well
   *)
+  let abs_ids = compute_fixed_abs_ids ctx0 ctx1 in
+  let ctx0 = separate_live_regions span recoverable abs_ids ctx0 ctx1 in
+  let ctx1 = separate_live_regions span recoverable abs_ids ctx1 ctx0 in
   let dummy_ids0 = ctx_get_dummy_var_ids ctx0 in
   let dummy_ids1 = ctx_get_dummy_var_ids ctx1 in
   let dummy_ids = DummyVarId.Set.inter dummy_ids0 dummy_ids1 in
-  let abs_ids = compute_fixed_abs_ids ctx0 ctx1 in
 
   (* Refresh the non fixed abstraction ids.
 

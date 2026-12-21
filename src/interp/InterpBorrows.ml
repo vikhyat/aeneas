@@ -2219,7 +2219,7 @@ let abs_is_destructured (span : Meta.span) (destructure_shared_values : bool)
   equal_abs abs abs'
 
 exception FoundBorrowId of unique_borrow_id
-exception FoundAbsId of AbsId.id
+exception FoundAbsId of AbsId.id * bool
 
 (** Find the first endable loan projector in an abstraction.
 
@@ -2558,10 +2558,21 @@ let rec simplify_dummy_values_useless_abs_aux (config : config)
                removing the abstraction from the context because we are allowed
                not to keep track of it).
             *)
-            if
-              abs_is_endable ctx abs
-              && not (abs_mut_borrows_loans_in_fixed span ctx frozen_abs abs)
-            then raise (FoundAbsId abs.abs_id)
+            (* A destructured read-only projection with no children
+               carries no write-back. Ending its consumer leaves the
+               source and its other readers intact. *)
+            let read_only (av : tavalue) =
+              match av.value with
+              | ASymbolic (PNone, AProjBorrows { proj; loans = [] }) ->
+                  let infos = ctx.type_ctx.type_infos in
+                  not (ty_has_mut_borrows infos proj.proj_ty)
+                  && not (ty_has_nested_borrows (Some span) infos proj.proj_ty)
+              | _ -> false
+            in
+            let shared = abs.avalues <> [] && List.for_all read_only abs.avalues in
+            if abs_is_endable ctx abs &&
+               (shared || not (abs_mut_borrows_loans_in_fixed span ctx frozen_abs abs))
+            then raise (FoundAbsId (abs.abs_id, shared))
             else EAbs abs :: explore_env ctx env
         | Some _ ->
             [%ldebug
@@ -2585,7 +2596,13 @@ let rec simplify_dummy_values_useless_abs_aux (config : config)
        loan: we can directly update the value. *)
     ({ ctx with env = explore_env ctx ctx.env }, fun e -> e)
   with
-  | FoundAbsId abs_id ->
+  | FoundAbsId (abs_id, shared) ->
+      let ctx =
+        if shared then
+          let abs = ctx_lookup_abs ctx abs_id in
+          fst (ctx_subst_abs span ctx abs_id { abs with avalues = [] })
+        else ctx
+      in
       (* TODO: generalize so that we can end sub-abstractions *)
       changed := true;
       let ctx, cc = end_abs config span ~snapshots abs_id 0 ctx in

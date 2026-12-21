@@ -781,8 +781,8 @@ let merge_abstractions_merge_loan_borrow_pairs (span : Meta.span)
       | ASymbolic (pm, aproj) -> (
           match aproj with
           | AProjLoans { proj; consumed; borrows } ->
-              [%sanity_check] span (consumed = []);
-              [%sanity_check] span (borrows = []);
+              [%cassert] span (consumed = []) "Consumed projector in merge";
+              [%cassert] span (borrows = []) "Nested loan projector in merge";
               let norm_proj_ty =
                 normalize_proj_ty abs0.regions.owned proj.proj_ty
               in
@@ -798,6 +798,40 @@ let merge_abstractions_merge_loan_borrow_pairs (span : Meta.span)
     right_avalues := av :: !right_avalues
   in
 
+  (* A read-only projection can have several independent consumers.
+     Merging one edge discharges that borrower, but must not orphan any
+     other borrower of the same projection. *)
+  let still_present id =
+    let visitor = object
+      inherit [_] iter_eval_ctx
+      method! visit_VSymbolic () sv =
+        if sv.sv_id = id then raise Utils.Found
+    end in
+    try visitor#visit_eval_ctx () ctx; false with Utils.Found -> true
+  in
+  (* Exclude only the projectors discharged by this merge. Other
+     fields of either group may still refer to the same source. *)
+  let remaining = lazy (
+    let keep (av : tavalue) =
+      match av.value with
+      | ASymbolic (pm, AProjBorrows { proj; loans = [] }) ->
+          let norm_proj_ty = normalize_proj_ty abs1.regions.owned proj.proj_ty in
+          not (MarkedNormSymbProjSet.mem { pm; sv_id = proj.sv_id; norm_proj_ty }
+                 !left_norm_proj_loans)
+      | _ -> true
+    in
+    ctx_map_abs (fun abs ->
+      if abs.abs_id = abs0.abs_id then abs0
+      else if abs.abs_id = abs1.abs_id then
+        { abs1 with avalues = List.filter keep abs1.avalues }
+      else abs) ctx)
+  in
+  let another_reader marker (proj : symbolic_proj) =
+    not (ty_has_mut_borrows ctx.type_ctx.type_infos proj.proj_ty)
+    && (still_present proj.sv_id ||
+        Option.is_some (lookup_intersecting_aproj_borrows_opt ~marker span true
+                          abs1.regions.owned proj (Lazy.force remaining)))
+  in
   let rec add_avalue (av : tavalue) : unit =
     match av.value with
     | ALoan lc -> (
@@ -870,7 +904,7 @@ let merge_abstractions_merge_loan_borrow_pairs (span : Meta.span)
                (this one comes from the right) with borrows coming from the *right*. *)
             push_right_avalue av
         | AProjBorrows { proj; loans } ->
-            [%sanity_check] span (loans = []);
+            [%cassert] span (loans = []) "Nested borrow projector in merge";
             (* Check if we need to eliminate it *)
             let norm_proj_ty =
               normalize_proj_ty abs1.regions.owned proj.proj_ty
@@ -880,7 +914,7 @@ let merge_abstractions_merge_loan_borrow_pairs (span : Meta.span)
                 { pm; sv_id = proj.sv_id; norm_proj_ty }
                 !left_norm_proj_loans
             then
-              (* Eliminate: we need to filter the left avalues to remove the loan projector *)
+              (if not (another_reader pm proj) then
               left_avalues :=
                 List.filter
                   (fun (av : tavalue) ->
@@ -897,7 +931,7 @@ let merge_abstractions_merge_loan_borrow_pairs (span : Meta.span)
                             else true
                         | _ -> true)
                     | _ -> true)
-                  !left_avalues
+                  !left_avalues)
             else
               (* Do not eliminate *)
               push_right_avalue av
@@ -2187,6 +2221,7 @@ let merge_abstractions (span : Meta.span) (abs_kind : abs_kind)
 
   [%ltrace "resulting abs:\n" ^ abs_to_string span ctx abs];
 
+  let abs = if allow_markers then abs else abs_simplify_duplicated_borrows span ctx abs in
   (* Sanity check *)
   [%sanity_check] span (abs_is_destructured span true ctx abs);
   (* Return *)

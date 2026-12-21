@@ -1099,7 +1099,8 @@ and eval_switch_raw (config : config) (span : Meta.span) (data : switch_data)
       (* Compose *)
       (ctx_resl, cc_comp cf_read_p cf_match)
 
-(* Keep the existing homogeneous join policy. For a mixed switch, only
+(* A lexical exit can already have been handled by a nested loop.
+   Join its actual fallthrough states. For a mixed switch, only
    fallthrough states feed the common suffix. Loop exits remain independent.
    A panic already terminates in the branch with no outgoing state. The
    bound expression retains the enclosing panic handler. *)
@@ -1109,6 +1110,7 @@ and finish_switch config span ~join cf ctx0 results =
     else if config.mode = SymbolicMode then
       let units, exits = List.partition (fun (_, r) -> r = Unit) results in
       match (units, exits) with
+      | _ :: _ :: _, [] -> eval_switch_with_join config span cf ctx0 units
       | _ :: _ :: _, _ :: _
         when List.for_all
                (function _, (Break _ | Continue _) -> true | _ -> false)

@@ -1947,6 +1947,45 @@ let rec promote_reserved_mut_borrow (config : config) (span : Meta.span)
 let destructure_abs (span : Meta.span) (abs_kind : abs_kind) ~(can_end : bool)
     ~(destructure_shared_values : bool) (ctx : eval_ctx) (abs0 : abs) : abs =
   [%ltrace "- abs:\n" ^ abs_to_string span ctx abs0];
+  (* A symbolic shared payload can refer to a sibling loan group.
+     Check its live regions on each side before retaining the symbolic
+     value. A dead payload is discarded, so has no such obligation. *)
+  let check_source marker (sv : symbolic_value) =
+    let ids = ty_regions sv.sv_ty in
+    [%cassert] span (RegionId.Set.disjoint ids ctx.ended_regions)
+      "Shared payload refers to an ended region";
+    let regions = region_set_of_region_id_set ids in
+    let regions =
+      if ty_has_regions_in_pred ctx.type_ctx.type_infos (( = ) RStatic) sv.sv_ty
+      then RegionSet.add RStatic regions else regions
+    in
+    if not (RegionSet.is_empty regions) then (
+      let required = normalize_proj_ty regions sv.sv_ty in
+      let check_side side =
+        let loans = ref [] in
+        let visitor = object
+          inherit [_] iter_eval_ctx as super
+          method! visit_abs _ a = super#visit_abs a.regions.owned a
+          method! visit_ASymbolic regions pm p =
+            if ValuesUtils.proj_markers_intersect pm side then (
+              (match p with
+               | AProjLoans { proj; _ } when proj.sv_id = sv.sv_id ->
+                   loans := normalize_proj_ty regions proj.proj_ty :: !loans
+               | _ -> ());
+              super#visit_ASymbolic regions pm p)
+        end in
+        visitor#visit_eval_ctx RegionSet.empty ctx;
+        match !loans with
+        | [] -> [%craise] span "No source loan for shared payload"
+        | ty :: rest ->
+            let union = List.fold_left (norm_proj_tys_union span ~strict:false ctx) ty rest in
+            [%cassert] span (norm_proj_ty_contains span ctx union required)
+              "Incomplete loan coverage for shared payload"
+      in
+      match marker with
+      | PNone -> check_side PLeft; check_side PRight
+      | side -> check_side side)
+  in
   (* Accumulator to store the destructured values *)
   let avalues = ref [] in
   (* Utility function to store a value in the accumulator *)
@@ -1978,14 +2017,21 @@ let destructure_abs (span : Meta.span) (abs_kind : abs_kind) ~(can_end : bool)
               "Mutable borrows inside shared borrows are not supported yet";
             (* Destructure the shared value *)
             let avl, sv =
-              if destructure_shared_values then list_values sv else ([], sv)
+              if destructure_shared_values then list_values (Some pm) sv else ([], sv)
             in
             (* Push a value *)
             let ignored = mk_aignored span child_av.ty None in
             let value = ALoan (ASharedLoan (pm, bids, sv, ignored)) in
             push { value; ty };
             (* Explore the child *)
-            list_avalues 0 push_fail child_av;
+            (match sv.value, child_av.value with
+             | VSymbolic s, ASymbolic (PNone, AProjLoans { proj; consumed = []; borrows = [] })
+               when s.sv_id = proj.sv_id && s.sv_ty = proj.proj_ty &&
+                    flat_shared_payload span ctx.type_ctx.type_infos s.sv_ty ->
+                 (* A group may own both a slice and the references
+                    inside it. Retain the inner loan as a sibling. *)
+                 push { child_av with value = ASymbolic (pm, AProjLoans { proj; consumed = []; borrows = [] }) }
+             | _ -> list_avalues 0 push_fail child_av);
             (* Push the avalues introduced because we decomposed the inner loans -
                note that we pay attention to the order in which we introduce
                the avalues: we want to push them *after* the outer loan. If we
@@ -2015,16 +2061,31 @@ let destructure_abs (span : Meta.span) (abs_kind : abs_kind) ~(can_end : bool)
             [%cassert] span
               (not (value_has_mut_borrows (Some span) ctx sv.value))
               "Mutable borrow in an ended shared loan";
-            let avl, _ = list_values sv in
+            let avl, _ = list_values None sv in
             list_avalues allow_borrows push child_av;
             (* Push the avalues introduced because we decomposed the inner loans
                in the shared value - see the ASharedLoan case *)
             List.iter push avl
         | AEndedMutLoan
             { child = child_av; given_back = _; given_back_meta = _ }
-        | AEndedIgnoredMutLoan
-            { child = child_av; given_back = _; given_back_meta = _ }
             -> list_avalues 0 push_fail child_av
+        | AEndedIgnoredMutLoan { child; given_back; _ } ->
+            (* The outer write is complete. The old and returned values
+               can still project shared references, in opposite directions. *)
+            let rec preserve loan (av : tavalue) =
+              match av.value with
+              | AIgnored _ -> ()
+              | AAdt adt -> List.iter (preserve loan) adt.fields
+              | ASymbolic (PNone, AProjLoans { proj; consumed = []; borrows = [] })
+                when loan && flat_shared_payload span ctx.type_ctx.type_infos proj.proj_ty ->
+                  push av
+              | ASymbolic (PNone, AProjBorrows { proj; loans = [] })
+                when not loan && flat_shared_payload span ctx.type_ctx.type_infos proj.proj_ty ->
+                  push av
+              | _ -> [%craise] span "Unsupported projection through a completed write"
+            in
+            preserve true child;
+            preserve false given_back
         | AIgnoredSharedLoan child_av ->
             (* No loan here. Preserve the actual projections in the child
                rather than rejecting a type that could contain references. *)
@@ -2111,12 +2172,12 @@ let destructure_abs (span : Meta.span) (abs_kind : abs_kind) ~(can_end : bool)
             (* Just ignore *)
             ()
         | AEmpty -> ())
-  and list_values (v : tvalue) : tavalue list * tvalue =
+  and list_values marker (v : tvalue) : tavalue list * tvalue =
     let ty = v.ty in
     match v.value with
     | VLiteral _ -> ([], v)
     | VAdt adt ->
-        let avll, fields = List.split (List.map list_values adt.fields) in
+        let avll, fields = List.split (List.map (list_values marker) adt.fields) in
         let avl = List.concat avll in
         let adt = { adt with fields } in
         (avl, { v with value = VAdt adt })
@@ -2142,7 +2203,7 @@ let destructure_abs (span : Meta.span) (abs_kind : abs_kind) ~(can_end : bool)
     | VLoan lc -> (
         match lc with
         | VSharedLoan (bids, sv) ->
-            let avl, sv = list_values sv in
+            let avl, sv = list_values marker sv in
             if destructure_shared_values then (
               (* Rem.: the shared value can't contain loans nor borrows *)
               [%cassert] span (ty_no_regions ty)
@@ -2181,11 +2242,15 @@ let destructure_abs (span : Meta.span) (abs_kind : abs_kind) ~(can_end : bool)
               (avl, sv))
             else (avl, { v with value = VLoan (VSharedLoan (bids, sv)) })
         | VMutLoan _ -> [%craise] span "Unreachable")
-    | VSymbolic _ ->
-        (* For now, we fore all symbolic values containing borrows to be eagerly
-           expanded *)
-        [%sanity_check] span
-          (not (ty_has_borrows (Some span) ctx.type_ctx.type_infos ty));
+    | VSymbolic sv ->
+        (* Shared slices can contain references whose region belongs
+           to a separate loan projector. Keep the symbolic identity
+           intact so those projections remain connected. *)
+        [%cassert] span
+          (flat_shared_payload span ctx.type_ctx.type_infos sv.sv_ty)
+          "Unsupported nested or mutable symbolic payload";
+        if symbolic_value_has_borrows (Some span) ctx sv then
+          Option.iter (fun pm -> check_source pm sv) marker;
         ([], v)
   in
 
@@ -2289,13 +2354,29 @@ let abs_mut_borrows_loans_in_fixed span (ctx : eval_ctx)
         [%sanity_check] span (env = None);
         super#visit_abs (Some abs) abs
 
-      method! visit_AProjLoans env proj' =
-        if
-          proj.sv_id = proj'.proj.sv_id
-          && projections_intersect span ctx abs.regions.owned proj.proj_ty
-               (Option.get env).regions.owned proj'.proj.proj_ty
-        then raise Found
-        else super#visit_AProjLoans env proj'
+      (* End a single writer only through an unfrozen leaf loan.
+         Another reader or a fixed owner must retain the dependency. *)
+      method! visit_AProjLoans env p =
+        if proj.sv_id = p.proj.sv_id then (
+          let owner = Option.get env in
+          if AbsId.Set.mem owner.abs_id fixed_abs_ids || not owner.can_end ||
+             p.consumed <> [] || p.borrows <> [] ||
+             (projections_intersect span ctx abs.regions.owned proj.proj_ty
+                owner.regions.owned p.proj.proj_ty &&
+              not (ty_has_mut_borrow_for_region_in_pred ctx.type_ctx.type_infos
+                     (fun r -> RegionSet.mem r abs.regions.owned) proj.proj_ty))
+          then raise Found);
+        super#visit_AProjLoans env p
+
+      method! visit_AProjBorrows env p =
+        if proj.sv_id = p.proj.sv_id then (
+          let owner = Option.get env in
+          if owner.abs_id <> abs.abs_id &&
+             (AbsId.Set.mem owner.abs_id fixed_abs_ids ||
+              projections_intersect span ctx abs.regions.owned proj.proj_ty
+                owner.regions.owned p.proj.proj_ty)
+          then raise Found);
+        super#visit_AProjBorrows env p
     end
   in
 

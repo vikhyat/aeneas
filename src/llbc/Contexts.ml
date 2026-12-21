@@ -417,22 +417,28 @@ let env_lookup_abs_opt (env : env) (abs_id : AbsId.id) : abs option =
     of all the other abstractions). *)
 let env_remove_abs (span : Meta.span) (env : env) (abs_id : AbsId.id) :
     env * abs option =
+  (* Joins can reorder groups, placing a child on either side
+     of its parent. Clear only edges to an actually removed group. *)
   let rec remove (env : env) : env * abs option =
     match env with
     | [] -> [%craise] span "Unreachable"
     | EFrame :: _ -> (env, None)
-    | EBinding (bv, v) :: env ->
-        let env, abs_opt = remove env in
-        (EBinding (bv, v) :: env, abs_opt)
-    | EAbs abs :: env ->
-        if abs.abs_id = abs_id then (env, Some abs)
-        else
-          let env, abs_opt = remove env in
-          (* Update the parents set *)
-          let parents = AbsId.Set.remove abs_id abs.parents in
-          (EAbs { abs with parents } :: env, abs_opt)
+    | EAbs a :: tail when a.abs_id = abs_id -> (tail, Some a)
+    | e :: tail ->
+        let tail, removed = remove tail in
+        (e :: tail, removed)
   in
-  remove env
+  let env, removed = remove env in
+  match removed with
+  | None -> (env, None)
+  | Some _ ->
+      let rec clear = function
+        | (EFrame :: _ | []) as tail -> tail
+        | EAbs a :: tail when AbsId.Set.mem abs_id a.parents ->
+            EAbs { a with parents = AbsId.Set.remove abs_id a.parents } :: clear tail
+        | e :: tail -> e :: clear tail
+      in
+      (clear env, removed)
 
 (** Substitue an abstraction in an environment.
 

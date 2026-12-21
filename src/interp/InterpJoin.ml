@@ -684,10 +684,31 @@ let separate_live_regions span recoverable fixed (ctx : eval_ctx) (other : eval_
       method! visit_abs () abs =
         let before = !changed in
         let copy = super#visit_abs () abs in
-        if not abs.can_end || AbsId.Set.mem abs.abs_id fixed then
-          [%cassert_recover] recoverable span (before = !changed)
+        if before = !changed then abs
+        else if AbsId.Set.mem abs.abs_id fixed then (
+          (* An unchanged projector mentions all the fields of its
+             input type, even those owned by a different group. Leave
+             such names alone. Never ignore changes to an owned
+             lifetime or to the region of a concrete shared value. *)
+          let rec unchanged (a : tavalue) (b : tavalue) =
+            a = b ||
+            match a.value, b.value with
+            | AIgnored _, AIgnored _ -> true
+            | AAdt x, AAdt y -> List.for_all2 unchanged x.fields y.fields
+            | (ASymbolic (_, AProjBorrows { loans = []; _ })
+              | ASymbolic (_, AProjLoans { consumed = []; borrows = []; _ })), _ ->
+                InterpBorrowsCore.flat_shared_payload span ctx.type_ctx.type_infos a.ty
+            | _ -> false
+          in
+          [%cassert_recover] recoverable span
+            (abs.regions = copy.regions &&
+             List.for_all2 unchanged abs.avalues copy.avalues)
             "A fixed abstraction has a branch-dependent lifetime";
-        if before = !changed then abs else copy
+          abs)
+        else (
+          [%cassert_recover] recoverable span abs.can_end
+            "An input abstraction has a branch-dependent lifetime";
+          copy)
       method! visit_symbolic_value () sv =
         let before = !changed in
         let copy = super#visit_symbolic_value () sv in
@@ -1631,6 +1652,11 @@ let match_ctx_with_target (config : config) (span : Meta.span)
      joined_ctx:\n"
     ^ eval_ctx_to_string joined_ctx];
 
+  (* Projection can turn one-sided dependencies into ordinary
+     unmarked edges. Compose those with the loop inputs before matching. *)
+  let joined_ctx =
+    compose_projected_edges span fresh_abs_kind fixed_aids joined_ctx
+  in
   (* Reorder the region abstractions in the target context -
      TODO: generalize the match so that we don't have to do this *)
   let joined_ctx = reorder_fresh_abs span true fixed_aids joined_ctx in

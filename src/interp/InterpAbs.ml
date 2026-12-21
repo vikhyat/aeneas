@@ -676,6 +676,8 @@ let tavalue_split_marker (span : Meta.span) (ctx : eval_ctx) (av : tavalue) :
           [%sanity_check] span
             (match sv.value with
              | VBorrow (VSharedBorrow _) -> true
+             | VSymbolic s ->
+                 flat_shared_payload span ctx.type_ctx.type_infos s.sv_ty
              | _ -> not (value_has_borrows (Some span) ctx sv.value));
           let mk_value pm =
             { av with value = ALoan (ASharedLoan (pm, bids, sv, child)) }
@@ -1021,24 +1023,47 @@ let merge_abstractions_merge_markers (span : Meta.span)
 
   let try_merge_projs ((ty0, pm0, proj0) : ty * proj_marker * aproj)
       ((ty1, pm1, proj1) : ty * proj_marker * aproj) : tavalue option =
+    (* A same-side shared projection can subsume a narrower one. Across
+       branches, only equal projections may lose their markers. Keep
+       partial overlaps separate for subsequent merges. *)
+    let merge (p : symbolic_proj) (q : symbolic_proj) merge_opposite :
+        tavalue option =
+      if p.sv_id <> q.sv_id then None
+      else
+        let left = normalize_proj_ty owned_regions p.proj_ty in
+        let right = normalize_proj_ty owned_regions q.proj_ty in
+        let infos = ctx.type_ctx.type_infos in
+        if complementary_markers pm0 pm1 then
+          if left = right
+             && projections_intersect span ctx owned_regions p.proj_ty
+                  owned_regions q.proj_ty
+          then Some (merge_opposite ())
+          else None
+        else if
+          flat_shared_payload span infos p.proj_ty
+          && flat_shared_payload span infos q.proj_ty
+          && ty_erase_regions p.proj_ty = ty_erase_regions q.proj_ty
+        then
+          let covers pm pm' a b =
+            (pm = pm' || pm = PNone) && norm_proj_ty_contains span ctx a b
+          in
+          if covers pm0 pm1 left right then
+            Some { ty = ty0; value = ASymbolic (pm0, proj0) }
+          else if covers pm1 pm0 right left then
+            Some { ty = ty1; value = ASymbolic (pm1, proj1) }
+          else None
+        else None
+    in
     match (proj0, proj1) with
-    | AProjBorrows proj0, AProjBorrows proj1
-      when proj0.proj.sv_id = proj1.proj.sv_id
-           && projections_intersect span ctx owned_regions proj0.proj.proj_ty
-                owned_regions proj1.proj.proj_ty ->
-        [%sanity_check] span (complementary_markers pm0 pm1);
-        (* Merge *)
-        Some (merge_funs.merge_aborrow_projs ty0 pm0 proj0 ty1 pm1 proj1)
-    | AProjLoans proj0, AProjLoans proj1
-      when proj0.proj.sv_id = proj1.proj.sv_id
-           && projections_intersect span ctx owned_regions proj0.proj.proj_ty
-                owned_regions proj1.proj.proj_ty ->
-        [%sanity_check] span (complementary_markers pm0 pm1);
-        (* Merge *)
-        Some (merge_funs.merge_aloan_projs ty0 pm0 proj0 ty1 pm1 proj1)
-    | _ ->
-        (* Nothing to merge *)
-        None
+    | AProjBorrows ({ loans = []; _ } as b0),
+      AProjBorrows ({ loans = []; _ } as b1) ->
+        merge b0.proj b1.proj (fun () ->
+            merge_funs.merge_aborrow_projs ty0 pm0 b0 ty1 pm1 b1)
+    | AProjLoans ({ consumed = []; borrows = []; _ } as l0),
+      AProjLoans ({ consumed = []; borrows = []; _ } as l1) ->
+        merge l0.proj l1.proj (fun () ->
+            merge_funs.merge_aloan_projs ty0 pm0 l0 ty1 pm1 l1)
+    | _ -> None
   in
 
   (* Attempt to merge two avalues, if they are mergeable.
@@ -2180,7 +2205,8 @@ let merge_abstractions (span : Meta.span) (abs_kind : abs_kind)
      projectors with children must remain distinct. *)
   let avalues =
     let keep seen pm (proj : symbolic_proj) =
-      if ty_has_mut_borrows ctx.type_ctx.type_infos proj.proj_ty then true
+      if not (flat_shared_payload span ctx.type_ctx.type_infos proj.proj_ty)
+      then true
       else
         let norm_proj_ty = normalize_proj_ty regions.owned proj.proj_ty in
         let key = { pm; sv_id = proj.sv_id; norm_proj_ty } in
@@ -2189,12 +2215,72 @@ let merge_abstractions (span : Meta.span) (abs_kind : abs_kind)
     in
     let loans = ref MarkedNormSymbProjSet.empty in
     let borrows = ref MarkedNormSymbProjSet.empty in
-    List.filter (fun (v : tavalue) ->
-      match v.value with
-      | ASymbolic (pm, AProjBorrows { proj; loans = [] }) -> keep borrows pm proj
-      | ASymbolic (pm, AProjLoans { proj; consumed = []; borrows = [] }) ->
-          keep loans pm proj
-      | _ -> true) avalues
+    let values =
+      List.filter
+        (fun (v : tavalue) ->
+          match v.value with
+          | ASymbolic (pm, AProjBorrows { proj; loans = [] }) ->
+              keep borrows pm proj
+          | ASymbolic (pm, AProjLoans { proj; consumed = []; borrows = [] }) ->
+              keep loans pm proj
+          | _ -> true)
+        avalues
+    in
+    (* Static references can flow back to the same group through a
+       completed write. Cancel a closed, read-only internal edge only
+       when nothing outside that edge refers to the intermediate. *)
+    let cycles = MarkedNormSymbProjSet.inter !loans !borrows in
+    let closed (key : marked_norm_symb_proj) =
+      let id = key.sv_id in
+      let visitor =
+        object
+          inherit [_] iter_eval_ctx as super
+
+          method! visit_abs () a =
+            if a.abs_id <> abs0.abs_id && a.abs_id <> abs1.abs_id then
+              super#visit_abs () a
+
+          method! visit_symbolic_value_id () sid =
+            if id = sid then raise Utils.Found
+        end
+      in
+      key.pm = PNone
+      && (ty_has_free_regions key.norm_proj_ty
+         || ty_has_hidden_static ctx.type_ctx.type_infos key.norm_proj_ty)
+      && (try
+            visitor#visit_eval_ctx () ctx;
+            Option.iter (visitor#visit_abs_cont ()) abs0.cont;
+            Option.iter (visitor#visit_abs_cont ()) abs1.cont;
+            List.iter
+              (fun (v : tavalue) ->
+                match v.value with
+                | ASymbolic
+                    (PNone, (AProjBorrows { proj; loans = [] }
+                          | AProjLoans { proj; consumed = []; borrows = [] }))
+                  when proj.sv_id = id
+                       && normalize_proj_ty regions.owned proj.proj_ty
+                          = key.norm_proj_ty -> ()
+                | _ -> visitor#visit_tavalue () v)
+              values;
+            true
+          with Utils.Found -> false)
+    in
+    if MarkedNormSymbProjSet.is_empty cycles
+       || not (RegionSet.equal regions.owned (RegionSet.singleton RStatic))
+    then values
+    else
+      let internal = MarkedNormSymbProjSet.filter closed cycles in
+      List.filter
+        (fun (v : tavalue) ->
+          match v.value with
+          | ASymbolic
+              (pm, (AProjBorrows { proj; loans = [] }
+                  | AProjLoans { proj; consumed = []; borrows = [] })) ->
+              let norm_proj_ty = normalize_proj_ty regions.owned proj.proj_ty in
+              not (MarkedNormSymbProjSet.mem
+                     { pm; sv_id = proj.sv_id; norm_proj_ty } internal)
+          | _ -> true)
+        values
   in
   (* Merge the expressions used for the pure translation. *)
   let cont = merge_abs_conts span ctx ~with_abs_conts abs0 abs1 in
@@ -2860,6 +2946,7 @@ let project_context ~pending_borrows (span : Meta.span) (fixed_aids : AbsId.Set.
 
   (* Simplify the region abstractions, and filter the ones which have become
      empty because of the projection *)
+  let removed = ref AbsId.Set.empty in
   let update_binding (e : env_elem) : env_elem option =
     match e with
     | EAbs abs ->
@@ -2868,11 +2955,20 @@ let project_context ~pending_borrows (span : Meta.span) (fixed_aids : AbsId.Set.
           let keep_value (e : tavalue) : bool = not (is_aignored e.value) in
           let avalues = List.filter keep_value abs.avalues in
           if avalues = [] && not (AbsId.Set.mem abs.abs_id pending_borrows)
-          then None
+          then (removed := AbsId.Set.add abs.abs_id !removed; None)
           else Some (EAbs { abs with avalues })
     | EBinding _ | EFrame -> Some e
   in
   let env = List.filter_map update_binding ctx.env in
+  (* A projected-away parent has no continuation in this branch.
+     Remove its edges as well, without ending it a second time. *)
+  let env =
+    if AbsId.Set.is_empty !removed then env
+    else List.map (function
+      | EAbs a when not (AbsId.Set.disjoint a.parents !removed) ->
+          EAbs { a with parents = AbsId.Set.diff a.parents !removed }
+      | e -> e) env
+  in
   { ctx with env }
 
 let add_abs_cont_to_abs span (ctx : eval_ctx) (abs : abs) (abs_fun : abs_fun) :

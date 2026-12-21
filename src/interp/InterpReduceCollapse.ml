@@ -738,6 +738,7 @@ let reduce_ctx_with_markers (merge_funs : merge_duplicates_funcs option)
       (Set : Collections.Set with type elt = Map.key)
       (Marked : sig
         val internal_alias : abs -> Map.key -> bool
+        val align : ctx_with_info -> Map.key -> (abs_id * abs_id) option
         val get_marker : Map.key -> proj_marker
         val get_borrow_to_abs : abs_borrows_loans_maps -> AbsId.Set.t Map.t
         val get_to_loans : abs_borrows_loans_maps -> Set.t AbsId.Map.t
@@ -771,7 +772,7 @@ let reduce_ctx_with_markers (merge_funs : merge_duplicates_funcs option)
         (* Find the *borrow* corresponding to the loan we want to eliminate
            (hence the use of [get_borrow_to_abs]) *)
         match Map.find_opt loan (Marked.get_borrow_to_abs ctx.info) with
-        | None -> (* Nothing to to *) None
+        | None -> Marked.align ctx loan
         | Some abs_ids1 -> (
             (* We need to merge *)
             (* A shared loan can contain a reference to a second loan
@@ -822,6 +823,7 @@ let reduce_ctx_with_markers (merge_funs : merge_duplicates_funcs option)
   let module IterMergeConcrete =
     IterMerge (MarkedBorrowId.Map) (MarkedBorrowId.Set)
       (struct
+        let align _ _ = None
         let internal_alias abs (pm, id) =
           List.exists (fun (v : tavalue) ->
             match v.value with
@@ -838,6 +840,78 @@ let reduce_ctx_with_markers (merge_funs : merge_duplicates_funcs option)
   let module IterMergeSymbolic =
     IterMerge (MarkedNormSymbProj.Map) (MarkedNormSymbProj.Set)
       (struct
+        (* Align two pieces of a shared projection only when merging
+           their owners really gives the same projection as the other
+           end of the edge. The normalized masks alone do not tell us
+           which lifetime each erased position originally referred to. *)
+        let align (ctx : ctx_with_info) (loan : marked_norm_symb_proj) =
+          let infos = ctx.ctx.type_ctx.type_infos in
+          let parts map =
+            MarkedNormSymbProj.Map.bindings map
+            |> List.filter (fun ((p : marked_norm_symb_proj), _) ->
+                   p.sv_id = loan.sv_id && proj_markers_intersect p.pm loan.pm)
+          in
+          let pair split_loans (a : marked_norm_symb_proj) ids
+              (b : marked_norm_symb_proj) ids' (whole : marked_norm_symb_proj)
+              owners =
+            match
+              (AbsId.Set.elements ids, AbsId.Set.elements ids',
+               AbsId.Set.elements owners)
+            with
+            | [ x ], [ y ], [ z ]
+              when x <> y && x <> z && y <> z && a.pm = loan.pm
+                   && b.pm = loan.pm && whole.pm = loan.pm ->
+                let ax = ctx_lookup_abs ctx.ctx x in
+                let ay = ctx_lookup_abs ctx.ctx y in
+                let az = ctx_lookup_abs ctx.ctx z in
+                let owned = RegionSet.union ax.regions.owned ay.regions.owned in
+                let matches (abs : abs) is_loan (key : marked_norm_symb_proj)
+                    regions =
+                  let matches_proj pm (proj : symbolic_proj) =
+                    pm = key.pm && proj.sv_id = key.sv_id
+                    && flat_shared_payload span infos proj.proj_ty
+                    && normalize_proj_ty abs.regions.owned proj.proj_ty
+                       = key.norm_proj_ty
+                    && normalize_proj_ty regions proj.proj_ty = whole.norm_proj_ty
+                  in
+                  List.exists
+                    (fun (v : tavalue) ->
+                      match v.value with
+                      | ASymbolic
+                          (pm, AProjLoans { proj; consumed = []; borrows = [] })
+                        when is_loan -> matches_proj pm proj
+                      | ASymbolic (pm, AProjBorrows { proj; loans = [] })
+                        when not is_loan -> matches_proj pm proj
+                      | _ -> false)
+                    abs.avalues
+                in
+                let ta = a.norm_proj_ty and tb = b.norm_proj_ty in
+                if
+                  matches ax split_loans a owned
+                  && matches ay split_loans b owned
+                  && matches az (not split_loans) whole az.regions.owned
+                  && ty_has_free_regions ta && ty_has_free_regions tb
+                  && not (norm_proj_tys_intersect span ctx.ctx ta tb)
+                  && norm_proj_tys_union span ctx.ctx ta tb = whole.norm_proj_ty
+                then Some (x, y)
+                else None
+            | _ -> None
+          in
+          if
+            loan.pm = PNone
+            || not (flat_shared_payload span infos loan.norm_proj_ty)
+            || ty_has_hidden_static infos loan.norm_proj_ty
+          then None
+          else
+            match
+              (parts ctx.info.borrow_proj_to_abs, parts ctx.info.loan_proj_to_abs)
+            with
+            | [ (a, ids); (b, ids') ], [ (whole, owners) ] ->
+                pair false a ids b ids' whole owners
+            | [ (whole, owners) ], [ (a, ids); (b, ids') ] ->
+                pair true a ids b ids' whole owners
+            | _ -> None
+
         let internal_alias _ _ = false
         let get_marker (proj : marked_norm_symb_proj) = proj.pm
         let get_borrow_to_abs info = info.borrow_proj_to_abs
@@ -865,6 +939,11 @@ let reduce_ctx_with_markers (merge_funs : merge_duplicates_funcs option)
   ctx
 
 (** reduce_ctx can only be called in a context with no markers *)
+let compose_projected_edges span fresh_abs_kind fixed_aids ctx =
+  reduce_ctx_with_markers None None span ~with_abs_conts:true fresh_abs_kind
+    fixed_aids ctx
+  |> eliminate_shared_loans span
+
 let reduce_ctx config (span : Meta.span)
     ?(sequence : (abs_id * abs_id * abs_id) list ref option = None)
     ~(with_abs_conts : bool) (fresh_abs_kind : abs_kind)
@@ -1175,13 +1254,52 @@ let collapse_ctx_aux config (span : Meta.span)
     "ctx after reduce, collapse and eliminate_ended_markers:\n"
     ^ eval_ctx_to_string ctx];
 
-  (* Sanity check: there are no markers remaining *)
-  [%sanity_check] span (not (eval_ctx_has_markers ctx));
+  (* Cleanup identifies a loan by (abstraction, symbolic value). A
+     marked leaf can only be cleaned up this way if that key is unique,
+     even among the unmarked loans of the same abstraction. *)
+  if eval_ctx_has_markers ctx then (
+    let visitor =
+      object
+        inherit [_] iter_eval_ctx as super
 
-  (* One last cleanup *)
+        method! visit_abs _ abs =
+          let seen = ref SymbolicValueId.Set.empty in
+          let repeated = ref SymbolicValueId.Set.empty in
+          let marked = ref SymbolicValueId.Set.empty in
+          super#visit_abs (seen, repeated, marked) abs;
+          [%cassert] span (SymbolicValueId.Set.disjoint !repeated !marked)
+            "Ambiguous marked loan projector"
+
+        method! visit_proj_marker _ pm =
+          [%cassert] span (pm = PNone) "Unmatched branch marker"
+
+        method! visit_AProjLoans ((seen, repeated, _) as env)
+            (loan : aproj_loans) =
+          let sid = loan.proj.sv_id in
+          if SymbolicValueId.Set.mem sid !seen then
+            repeated := SymbolicValueId.Set.add sid !repeated;
+          seen := SymbolicValueId.Set.add sid !seen;
+          super#visit_AProjLoans env loan
+
+        method! visit_ASymbolic ((_, _, marked) as env) pm p =
+          match p with
+          | AProjLoans { proj; consumed = []; borrows = [] }
+            when pm <> PNone
+                 && flat_shared_payload span ctx.type_ctx.type_infos proj.proj_ty ->
+              marked := SymbolicValueId.Set.add proj.sv_id !marked;
+              super#visit_ASymbolic env PNone p
+          | _ -> super#visit_ASymbolic env pm p
+      end
+    in
+    let empty () = ref SymbolicValueId.Set.empty in
+    visitor#visit_eval_ctx (empty (), empty (), empty ()) ctx);
+  (* Dropping a shared loan can leave an empty parent whose child
+     owns a branch-local projection. Close dead groups before checking
+     for residual markers. Surviving projections still have to match. *)
   let ctx, _ =
     InterpBorrows.simplify_dummy_values_useless_abs config span ctx
   in
+  [%cassert] span (not (eval_ctx_has_markers ctx)) "Unmatched branch marker";
   ctx
 
 let mk_collapse_ctx_merge_duplicate_funs (span : Meta.span)

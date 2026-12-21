@@ -1137,6 +1137,10 @@ type looked_up_aproj_borrows = {
       (** Projections appearing below an [aproj_shared_borrows] *)
 }
 
+let flat_shared_payload span infos ty =
+  not (TypesUtils.ty_has_mut_borrows infos ty)
+  && not (TypesUtils.ty_has_nested_borrows (Some span) infos ty)
+
 (** Lookup the aproj_borrows (including aproj_shared_borrows) over a symbolic
     value which intersect a given set of regions.
 

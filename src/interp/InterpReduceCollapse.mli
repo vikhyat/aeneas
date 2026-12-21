@@ -58,6 +58,10 @@ val reduce_ctx :
   eval_ctx ->
   eval_ctx
 
+(** Compose unmarked edges after projection, preserving existing locals. *)
+val compose_projected_edges :
+  Meta.span -> abs_kind -> AbsId.Set.t -> eval_ctx -> eval_ctx
+
 type borrow_or_proj = Borrow of borrow_id | Proj of region_set * symbolic_proj
 
 (** Collapse an environment, merging the duplicated borrows/loans.

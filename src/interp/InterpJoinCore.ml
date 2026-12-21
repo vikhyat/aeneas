@@ -774,9 +774,12 @@ let tavalue_add_marker (span : Meta.span) (ctx : eval_ctx) (pm : proj_marker)
         ASymbolic (pm, aproj)
 
       method! visit_symbolic_value _ sv =
-        (* Symbolic values can appear in shared values *)
-        [%sanity_check] span
-          (not (symbolic_value_has_borrows (Some span) ctx sv));
+        (* Destructuring checked the sibling projectors. Only the
+           enclosing loan, not its symbolic payload, takes a marker. *)
+        let infos = ctx.type_ctx.type_infos in
+        [%cassert] span
+          (flat_shared_payload span infos sv.sv_ty)
+          "Unsupported reference in shared join payload";
         sv
 
       method! visit_aloan_content env lc =
@@ -828,9 +831,12 @@ let tevalue_add_marker (span : Meta.span) (ctx : eval_ctx) (pm : proj_marker)
         ESymbolic (pm, aproj)
 
       method! visit_symbolic_value _ sv =
-        (* Symbolic values can appear in shared values *)
-        [%sanity_check] span
-          (not (symbolic_value_has_borrows (Some span) ctx sv));
+        (* Destructuring checked the sibling projectors. Only the
+           enclosing loan, not its symbolic payload, takes a marker. *)
+        let infos = ctx.type_ctx.type_infos in
+        [%cassert] span
+          (flat_shared_payload span infos sv.sv_ty)
+          "Unsupported reference in shared join payload";
         sv
 
       method! visit_eloan_content ty lc =

@@ -27,10 +27,10 @@ namespace early
 def early_literal_loop0.body
   (stop : Bool) (a : Std.U32) : Result (ControlFlow Std.U32 Bool) := do
   if stop
-  then ok (done false)
+  then ok (done true)
   else
     if decide (a = 0#u32)
-    then ok (done true)
+    then ok (done false)
     else let a1 ← a - 1#u32
          ok (cont a1)
 
@@ -70,8 +70,8 @@ def early_literal
   (a : Std.U32) (b : Std.U32) (stop : Bool) : Result Std.U32 := do
   let b1 ← early_literal_loop0 a stop
   if b1
-  then early_literal_loop1 b
+  then ok 7#u32
+  else early_literal_loop1 b
        ok 9#u32
-  else ok 7#u32
 
 end early

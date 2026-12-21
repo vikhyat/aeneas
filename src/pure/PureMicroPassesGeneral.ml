@@ -83,7 +83,7 @@ let intro_massert_visitor (_ctx : ctx) (def : fun_decl) =
     | _ -> None
   in
   object
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_Switch env scrut switch =
       match switch with
@@ -195,7 +195,7 @@ let intro_massert = lift_expr_map_visitor intro_massert_visitor
 let simplify_decompose_struct_visitor (ctx : ctx) (def : fun_decl) =
   let span = def.item_meta.span in
   object
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_Let env (monadic : bool) (lv : tpat) (scrutinee : texpr)
         (next : texpr) =
@@ -340,7 +340,7 @@ let intro_struct_updates_visitor (ctx : ctx) (def : fun_decl) =
   in
 
   object (self)
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_texpr env (e : texpr) =
       match e.e with
@@ -361,7 +361,7 @@ let intro_struct_updates = lift_expr_map_visitor intro_struct_updates_visitor
 let simplify_lambdas_visitor (ctx : ctx) (def : fun_decl) =
   let span = def.item_meta.span in
   object (self)
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_texpr env e =
       match e.e with
@@ -454,7 +454,7 @@ let simplify_binop_panic_then_wrapping_visitor (_ctx : ctx) (_def : fun_decl) =
     | _ -> None
   in
   object
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_Let env monadic pat bound next =
       if monadic then
@@ -559,7 +559,7 @@ let simplify_binop_panic_then_wrapping =
 let simplify_let_bindings_visitor (ctx : ctx) (def : fun_decl) =
   let span = def.item_meta.span in
   object (self)
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_Let env monadic lv rv next =
       [%ldebug "Visiting let:\n" ^ let_to_string ctx monadic lv rv next];
@@ -680,7 +680,7 @@ let simplify_let_bindings =
     (backward) functions. *)
 let simplify_duplicate_calls_visitor (_ctx : ctx) (def : fun_decl) =
   object (self)
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_Let env monadic pat bound next =
       let bound = self#visit_texpr env bound in
@@ -806,7 +806,7 @@ let inline_useless_var_assignments_visitor ~(inline_named : bool)
     ~(inline_const : bool) ~(inline_pure : bool) ~(inline_identity : bool)
     ?(inline_loop_back_calls : bool = false) (ctx : ctx) (def : fun_decl) =
   object (self)
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     (** Visit the let-bindings to filter the useless ones (and update the
         substitution map while doing so *)
@@ -1136,6 +1136,8 @@ let filter_useless (ctx : ctx) (def : fun_decl) : fun_decl =
   let expr_visitor =
     object (self)
       inherit [_] mapreduce_expr as super
+      method! visit_ty _ ty = (ty, self#zero)
+      method! visit_qualif _ q = (q, self#zero)
       method zero : FVarId.Set.t = FVarId.Set.empty
       method plus s0 s1 = FVarId.Set.union s0 s1
 
@@ -1568,7 +1570,7 @@ let simplify_let_branching (ctx : ctx) (def : fun_decl) =
 
   let visitor =
     object
-      inherit [_] map_expr as super
+      inherit [_] PureUtils.map_terms as super
 
       method! visit_Let env monadic pat bound next =
         (* Only attempt to simplify if there is a branching in the bound expression *)
@@ -1626,7 +1628,7 @@ let simplify_let_then_ok_visitor ~(ignore_loops : bool) _ctx (def : fun_decl) =
   in
 
   object (self)
-    inherit [_] map_expr
+    inherit [_] PureUtils.map_terms
 
     method! visit_Let env monadic lv rv next_e =
       (* We do a bottom up traversal (simplifying in the children nodes
@@ -1685,7 +1687,7 @@ let simplify_let_then_ok ~(ignore_loops : bool) =
 let simplify_aggregates_visitor (ctx : ctx) (def : fun_decl) =
   let span = def.item_meta.span in
   object
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     (* Look for a type constructor applied to arguments *)
     method! visit_texpr env e =
@@ -1884,7 +1886,7 @@ let flatten_struct_updates (ctx : ctx) (def : fun_decl) : fun_decl =
   let span = def.item_meta.span in
   let visitor =
     object (self)
-      inherit [_] map_expr as super
+      inherit [_] PureUtils.map_terms as super
 
       method! visit_StructUpdate env { struct_id; init; updates } =
         (* Flatten nested struct updates *)
@@ -1966,7 +1968,7 @@ type simp_aggr_env = {
      For instance, if we see the expression [let (x, y) = p in ...] we push
      the expression [p].
   *)
-  expanded : expr list;
+  expanded : texpr list;
 }
 
 (** Simplify the unchanged fields in the aggregated ADTs.
@@ -2000,7 +2002,7 @@ let simplify_aggregates_unchanged_fields_visitor (ctx : ctx) (def : fun_decl) =
       | None -> env
     in
     (* Register the fact that the scrutinee got expanded *)
-    let env = add_expanded bound_adt.e env in
+    let env = add_expanded bound_adt env in
     (* Check if we are decomposing an ADT to introduce variables for its fields *)
     match pat.pat with
     | PAdt adt ->
@@ -2031,7 +2033,7 @@ let simplify_aggregates_unchanged_fields_visitor (ctx : ctx) (def : fun_decl) =
   let expand_expr simp_env (v : expr) : expr =
     let visitor =
       object
-        inherit [_] map_expr as super
+        inherit [_] PureUtils.map_terms as super
 
         method! visit_expr env e =
           match get_expand e simp_env with
@@ -2044,7 +2046,7 @@ let simplify_aggregates_unchanged_fields_visitor (ctx : ctx) (def : fun_decl) =
 
   (* The visitor *)
   object (self)
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_Switch env scrut switch =
       [%ltrace "Visiting switch: " ^ switch_to_string ctx scrut switch];
@@ -2137,14 +2139,17 @@ let simplify_aggregates_unchanged_fields_visitor (ctx : ctx) (def : fun_decl) =
                  of all the values expanded so far, and see if exactly one of
                  those is equal to the current expression *)
             let e1 = super#visit_texpr env e0 in
-            let e1_exp = expand_expr env e1.e in
             let f, _ = destruct_apps e1 in
             if is_adt_cons f then
+              (* A value of a different type cannot replace this constructor.
+                 Avoid expanding every bound value for every partial call. *)
+              let e1_exp = lazy (expand_expr env e1.e) in
               let expanded =
                 List.filter_map
-                  (fun e ->
-                    let e' = expand_expr env e in
-                    if e1_exp = e' then Some e else None)
+                  (fun (e : texpr) ->
+                    if e.ty = e1.ty && Lazy.force e1_exp = expand_expr env e.e
+                    then Some e.e
+                    else None)
                   env.expanded
               in
               begin
@@ -2174,7 +2179,7 @@ let unit_vars_to_unit (ctx : ctx) (def : fun_decl) : fun_decl =
   (* The map visitor *)
   let obj =
     object
-      inherit [_] map_expr as super
+      inherit [_] PureUtils.map_terms as super
 
       (** Replace in patterns *)
       method! visit_POpen _ v mp =
@@ -2211,7 +2216,7 @@ let eliminate_box_functions_visitor (ctx : ctx) (def : fun_decl) =
 
   (* The map visitor *)
   object
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_texpr env e =
       match opt_destruct_function_call e with
@@ -2277,7 +2282,7 @@ let simplify_trait_calls_visitor (ctx : ctx) (def : fun_decl) =
 
   (* The map visitor *)
   object (self)
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_texpr env e =
       let ret_ty = e.ty in
@@ -2356,7 +2361,7 @@ let apply_beta_reduction_visitor (ctx : ctx) (def : fun_decl) =
   let span = def.item_meta.span in
 
   object (self)
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_FVar env vid =
       match FVarId.Map.find_opt vid env with
@@ -2459,7 +2464,7 @@ let recover_builtin_index_functions =
   lift_expr_map_visitor (fun (ctx : ctx) (def : fun_decl) ->
       let span = def.item_meta.span in
       object
-        inherit [_] map_expr as super
+        inherit [_] PureUtils.map_terms as super
 
         method! visit_texpr env e =
           let e =
@@ -2667,7 +2672,7 @@ let simplify_array_slice_update_visitor (ctx : ctx) (def : fun_decl) =
   in
 
   object (self)
-    inherit [_] map_expr
+    inherit [_] PureUtils.map_terms
 
     method! visit_Let env monadic pat e1 e2 =
       (* Update the first expression *)
@@ -2795,7 +2800,7 @@ let decompose_let_bindings_visitor (decompose_monadic : bool)
 
   (* It is a very simple map *)
   object (self)
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_Let env monadic lv re next_e =
       (* Decompose the monadic let-bindings *)
@@ -2910,7 +2915,7 @@ let intro_target_feature_asserts (ctx : ctx) (def : fun_decl) : fun_decl =
 let unfold_monadic_let_bindings_visitors (ctx : ctx) (def : fun_decl) =
   (* It is a very simple map *)
   object (_self)
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_Let env monadic lv re e =
       (* We simply do the following transformation:
@@ -3019,7 +3024,7 @@ let lift_pure_function_calls_visitor (ctx : ctx) (def : fun_decl) =
 
   (* The map visitor *)
   object (self)
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_texpr env e0 =
       (* Check if this is an expression of the shape: [ok (f ...)] where
@@ -3348,7 +3353,7 @@ let merge_let_app_then_decompose_tuple_visitor (ctx : ctx) (def : fun_decl) =
   in
 
   object (self)
-    inherit [_] map_expr
+    inherit [_] PureUtils.map_terms
 
     method! visit_Let env monadic0 pat0 bound0 next0 =
       let bound0 = self#visit_texpr env bound0 in
@@ -3629,7 +3634,7 @@ let let_to_match (ctx : ctx) (def : fun_decl) =
 let update_match_over_isize_usize_visitor (_ctx : ctx) (f : fun_decl) =
   let span = f.item_meta.span in
   object
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_Switch env scrut switch =
       match switch with
@@ -3716,7 +3721,7 @@ let inline_anon_const_initializers_visitor (ctx : ctx) (def : fun_decl) =
     | _ -> None
   in
   object
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_Let env monadic pat re next =
       match get_anon_const_body re with

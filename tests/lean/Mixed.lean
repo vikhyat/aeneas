@@ -31,7 +31,7 @@ def mixed_loop.body
   if count != 0#u32
   then
     let count1 ← count - 1#u32
-    let join :=
+    let join : Std.U32 → Result _ :=
       fun x => do
                let out1 ← x + 5#u32
                ok (cont (count1, stop, take, out1))
@@ -74,7 +74,7 @@ def append_loop.body
   if n != 0#u32
   then
     let n1 ← n - 1#u32
-    let join :=
+    let join : Std.U32 → Result _ :=
       fun i =>
         do
         let xs1 ← alloc.vec.Vec.push xs i
@@ -122,7 +122,7 @@ def skip_append_loop.body
   if n != 0#u32
   then
     let n1 ← n - 1#u32
-    let join :=
+    let join : Std.U32 → Result _ :=
       fun i =>
         do
         let xs1 ← alloc.vec.Vec.push xs i

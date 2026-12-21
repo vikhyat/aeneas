@@ -364,6 +364,9 @@ type names_maps = {
           dependently typed language, we might have an issue if the field of a
           record has, say, the name "u32", and another field of the same record
           refers to "u32" (for instance in its type). *)
+  lean_namespace_roots : StringSet.t;
+      (** Local binders must not shadow the first component of a qualified
+          Lean name. Global declarations may share a name with a namespace. *)
   adt_projectors : StringSet.t;
       (** For Lean, we store the set of fully qualifed field projectors to check
           if some names are shared between methods and fields. If this happens,
@@ -411,6 +414,15 @@ let allow_collisions (id : id) : bool =
     collisions *)
 let names_maps_add (id_to_string : id -> string) (id : id)
     (span : Meta.span option) (name : string) (nm : names_maps) : names_maps =
+  let nm =
+    if backend () <> Lean then nm
+    else
+      match String.index_opt name '.' with
+      | None -> nm
+      | Some i ->
+          let root = String.sub name 0 i in
+          { nm with lean_namespace_roots = StringSet.add root nm.lean_namespace_roots }
+  in
   (* We do not use the same name map if we allow/disallow collisions.
      We notably use it for field names: some backends like Lean can use the
      type information to disambiguate field projections.
@@ -1325,6 +1337,7 @@ let initialize_names_maps () : names_maps =
       names_map;
       unsafe_names_map;
       strict_names_map;
+      lean_namespace_roots = StringSet.empty;
       adt_projectors = StringSet.empty;
     }
   in
@@ -2118,6 +2131,7 @@ let basename_to_unique (ctx : extraction_ctx) (name : string) =
        the backend allows such collisions *)
     StringSet.mem s ctx.names_maps.names_map.names_set
     || StringSet.mem s ctx.names_maps.strict_names_map.names_set
+    || StringSet.mem s ctx.names_maps.lean_namespace_roots
   in
   basename_to_unique_aux collision name_append_index name
 

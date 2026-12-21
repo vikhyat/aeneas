@@ -144,16 +144,20 @@ class ['self] scoped_iter_expr =
       self#visit_texpr scope' loop_body
   end
 
+(* Rebuilding shared type trees at every occurrence can dwarf the
+   expression itself. Use this visitor only for term-only rewrites. *)
+class ['self] map_terms =
+  object (_self : 'self)
+    inherit [_] map_expr
+    method! visit_ty _ ty = ty
+    method! visit_qualif _ q = q
+  end
+
 (** A map visitor for expressions where the environment is the current
     scope/level (we increment it whenever we enter a binder) *)
 class ['self] scoped_map_expr =
   object (self : 'self)
-    inherit [_] map_expr
-
-    (* Opening and closing term binders only changes occurrences in
-       expressions. Share immutable types, names and binder patterns. *)
-    method! visit_ty _ ty = ty
-    method! visit_qualif _ q = q
+    inherit [_] map_terms
     method! visit_tpat _ pat = pat
 
     method! visit_Switch scope e body =
@@ -605,7 +609,7 @@ let rec unmeta (e : texpr) : texpr =
 let remove_meta (e : texpr) : texpr =
   let obj =
     object
-      inherit [_] map_expr as super
+      inherit [_] map_terms as super
       method! visit_Meta env _ e = super#visit_expr env e.e
     end
   in
@@ -2034,7 +2038,7 @@ let mk_closed_fun_body span (inputs : tpat list) (body : texpr) : fun_body =
     scope. *)
 class virtual ['self] open_close_all_visitor =
   object (self : 'self)
-    inherit [_] map_expr
+    inherit [_] map_terms
     method virtual start_scope : 'env ref -> unit
     method virtual push_scope : 'env ref -> unit
     method virtual pop_scope : 'env ref -> unit

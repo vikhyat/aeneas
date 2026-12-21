@@ -1015,6 +1015,19 @@ and extract_function_call (span : Meta.span) (ctx : extraction_ctx)
             | Some result when List.length (try_destruct_tuple span result) = 2 ->
                 F.pp_print_string fmt "_state"
             | _ -> ());
+          (* Reference erasure hides the write-back in the generic
+             declaration. Select the mutable form only when the call
+             actually returns the inverse of its first argument. *)
+          if backend () = Lean && List.mem fun_name
+              [ "core.option.Option.ok_or"; "core.result.Result.Insts.CoreOpsTry.branch" ]
+          then (
+            match args, opt_destruct_result span out_ty with
+            | (x : texpr) :: _, Some result -> (
+                match try_destruct_tuple span result with
+                | [value; TArrow (input, output)] when input = value && output = x.ty ->
+                    F.pp_print_string fmt "_mut"
+                | _ -> ())
+            | _ -> ());
           (* Generic iterator methods instantiated at mutable references
              have additional return continuations absent from their trait. *)
           if backend () = Lean && List.mem fun_name
@@ -1406,8 +1419,17 @@ and extract_lets (span : Meta.span) (ctx : extraction_ctx) (fmt : F.formatter)
                Give both the parameter and the monadic body an expected type,
                even when the body immediately matches on the parameter. *)
             (match (backend (), monadic, lv.pat, re.e, lv.ty) with
-            | Lean, false, POpen (_, None), Lambda _, TArrow (arg, (TAdt (TBuiltin TResult, _) as result))
-              ->
+            | Lean, true, POpen _, Switch _, TArrow _ ->
+                (* A match may return a backward function whose argument
+                   would otherwise be unconstrained in every arm. *)
+                F.pp_print_string fmt " :";
+                F.pp_print_space fmt ();
+                extract_ty span ctx fmt TypeDeclId.TreeSet.empty ~inside:false lv.ty
+            | ( Lean,
+                false,
+                POpen (_, None),
+                Lambda _,
+                TArrow (arg, (TAdt (TBuiltin (TResult | TLoopResult), _) as result)) ) ->
                 F.pp_print_string fmt " :";
                 F.pp_print_space fmt ();
                 let print_ty = extract_ty span ctx fmt TypeDeclId.TreeSet.empty in
@@ -1415,7 +1437,16 @@ and extract_lets (span : Meta.span) (ctx : extraction_ctx) (fmt : F.formatter)
                 F.pp_print_space fmt ();
                 extract_arrow fmt ();
                 F.pp_print_space fmt ();
-                print_ty ~inside:false result
+                (match result with
+                | TAdt (TBuiltin TLoopResult, _) ->
+                    (* Loop lowering rewrites the exits but keeps the original
+                       binder. Infer the payload of the lowered Result from
+                       the body and the calls to this continuation. *)
+                    F.pp_print_string fmt
+                      (ctx_get_builtin_type (Some span) TResult ctx);
+                    F.pp_print_space fmt ();
+                    F.pp_print_string fmt "_"
+                | _ -> print_ty ~inside:false result)
             | _ -> ());
             F.pp_print_space fmt ();
             let eq =

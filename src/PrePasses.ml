@@ -701,7 +701,18 @@ let update_loops (crate : crate) (f : fun_decl) : fun_decl =
   let body =
     match f.body with
     | StructuredBody body when LoopControl.has_outer_exit body.body ->
-        StructuredBody (LoopControl.lower_outer_exits body)
+        let option_pat = NameMatcher.parse_pattern "core::option::Option" in
+        let option_id =
+          TypeDeclId.Map.fold (fun id (decl : type_decl) found ->
+            match decl.kind with
+            | Enum [none; some] when none.variant_name = "None" &&
+                some.variant_name = "Some" && none.fields = [] &&
+                List.length some.fields = 1 &&
+                ExtractName.match_name crate option_pat decl.item_meta.name ->
+                Some id
+            | _ -> found) crate.type_decls None
+        in
+        StructuredBody (LoopControl.lower_outer_exits option_id body)
     | StructuredBody body ->
         StructuredBody { body with body = visitor#visit_block 0 body.body }
     | other -> other

@@ -506,7 +506,7 @@ let compute_pretty_names_update (def : fun_decl) (names : string FVarId.Map.t)
   (* The visitor to update the whole body *)
   let visitor =
     object
-      inherit [_] map_expr
+      inherit [_] PureUtils.map_terms
       method! visit_POpen _ v mp = POpen (update_var v, mp)
       method! visit_PBound _ _ _ = [%internal_error] span
     end

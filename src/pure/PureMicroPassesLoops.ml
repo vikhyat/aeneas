@@ -499,7 +499,7 @@ let simplify_loop_output_conts (ctx : ctx) (def : fun_decl) =
                   in
                   let visitor =
                     object
-                      inherit [_] map_expr
+                      inherit [_] PureUtils.map_terms
 
                       method! visit_FVar _ fid =
                         match FVarId.Map.find_opt fid map with
@@ -1043,7 +1043,7 @@ let decompose_loop_outputs (ctx : ctx) (def : fun_decl) =
   let span = def.item_meta.span in
   let visitor =
     object (self)
-      inherit [_] map_expr as super
+      inherit [_] PureUtils.map_terms as super
 
       method! visit_Let env monadic pat bound next =
         match bound.e with
@@ -1327,7 +1327,7 @@ let filter_loop_useless_inputs_outputs_update_loop_body (span : Meta.span)
           (* We need to update the next expression *)
           let visitor =
             object
-              inherit [_] map_expr
+              inherit [_] PureUtils.map_terms
               method! visit_FVar _ fid' = if fid' = fid then e.e else FVar fid'
             end
           in
@@ -1446,7 +1446,7 @@ let filter_loop_useless_inputs_outputs_update_loop_body (span : Meta.span)
   let update_initial_inputs (e : texpr) : texpr =
     let visitor =
       object
-        inherit [_] map_expr
+        inherit [_] PureUtils.map_terms
 
         method! visit_FVar _ fid =
           match FVarId.Map.find_opt fid to_initial_input with
@@ -1519,7 +1519,7 @@ let filter_loop_useless_inputs_outputs_update_loop_body (span : Meta.span)
 
     let visitor =
       object
-        inherit [_] map_expr
+        inherit [_] PureUtils.map_terms
 
         method! visit_FVar _ fid =
           match FVarId.Map.find_opt fid subst with
@@ -1592,7 +1592,7 @@ let filter_loop_useless_inputs_outputs_update_loop_body (span : Meta.span)
   let next =
     let visitor =
       object
-        inherit [_] map_expr
+        inherit [_] PureUtils.map_terms
 
         method! visit_FVar _ fid =
           match FVarId.Map.find_opt fid to_inline with
@@ -2433,7 +2433,7 @@ let reorder_loop_inputs_visitor (ctx : ctx) (def : fun_decl) =
   in
 
   object (_self)
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_loop env loop =
       (* First, recursively visit inner loops *)
@@ -2850,7 +2850,7 @@ let loops_to_recursive_update_loop_body (ctx : ctx) (def : fun_decl)
 let loops_to_recursive_visitor (ctx : ctx) (def : fun_decl) =
   let span = def.item_meta.span in
   object (self)
-    inherit [_] map_expr as super
+    inherit [_] PureUtils.map_terms as super
 
     method! visit_Loop _ _ =
       (* A loop should always be bound by a let *)
@@ -3249,7 +3249,7 @@ let decompose_loops_aux (ctx : ctx) (def : fun_decl) (body : fun_body) :
 
   let decompose_visitor =
     object (self)
-      inherit [_] map_expr
+      inherit [_] PureUtils.map_terms
 
       (* In order to properly analyze the loops, and in particular filter
          their inputs/outputs, we make sure loops are always bound by a let-binding *)
@@ -3287,7 +3287,7 @@ let decompose_loops (ctx : ctx) (def : fun_decl) =
 let loops_to_fixed_points_visitor (ctx : ctx) (def : fun_decl) =
   let span = def.item_meta.span in
   object
-    inherit [_] map_expr
+    inherit [_] PureUtils.map_terms
 
     method! visit_Loop _ loop =
       [%ldebug
@@ -3335,7 +3335,7 @@ let loops_to_fixed_points = lift_expr_map_visitor loops_to_fixed_points_visitor
 let filter_loop_useless_inputs_visitor (ctx : ctx) (def : fun_decl) =
   let span = def.item_meta.span in
   object
-    inherit [_] map_expr
+    inherit [_] PureUtils.map_terms
 
     method! visit_Loop _ loop =
       if has_local_loop_exits loop then Loop loop
@@ -3392,7 +3392,7 @@ let filter_loop_useless_inputs_visitor (ctx : ctx) (def : fun_decl) =
 
         let visitor =
           object
-            inherit [_] map_expr
+            inherit [_] PureUtils.map_terms
 
             method! visit_FVar _ fid =
               match FVarId.Map.find_opt fid subst with
@@ -3642,7 +3642,7 @@ let decompose_loop_body_aux (ctx : ctx) (def : fun_decl) (body : fun_body)
   let new_loop_body = { loop_body with loop_body = call_expr } in
   let replace_visitor =
     object
-      inherit [_] map_expr
+      inherit [_] PureUtils.map_terms
       method! visit_Loop _ loop = Loop { loop with loop_body = new_loop_body }
     end
   in
@@ -3696,7 +3696,7 @@ let decompose_loop_body (ctx : ctx) (def : fun_decl) :
         let loop_node = ref None in
         let extract_visitor =
           object
-            inherit [_] map_expr
+            inherit [_] PureUtils.map_terms
 
             method! visit_Loop _ loop =
               (* We only expect one Loop node at the top level of a loop function *)

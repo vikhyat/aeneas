@@ -8,7 +8,7 @@ namespace early
 
 theorem early_literal_spec (a b : U32) (stop : Bool) :
     early_literal a b stop ⦃ r => r = if stop then 7#u32 else 9#u32 ⦄ := by
-  have first : early_literal_loop0 a stop ⦃ flag => flag = !stop ⦄ := by
+  have first : early_literal_loop0 a stop ⦃ flag => flag = stop ⦄ := by
     unfold early_literal_loop0
     apply loop.spec_decr_nat (fun x => x.val) (fun _ => True)
     · intro x _
@@ -36,9 +36,10 @@ theorem early_literal_spec (a b : U32) (stop : Bool) :
     · trivial
   unfold early_literal
   apply spec_bind first
-  rintro _ rfl
+  intro flag hflag
+  subst flag
   cases stop
-  · simp only [Bool.not_false, ite_true]
+  · simp only [Bool.false_eq_true, ite_false]
     apply spec_bind second
     simp
   · simp

@@ -69,6 +69,7 @@ let () =
 
   (* Print the imported llbc *)
   let print_llbc = ref false in
+  let graphs_only = ref false in
 
   let set_max_heartbeats = ref false in
   let set_max_recdepth = ref false in
@@ -187,6 +188,11 @@ let () =
          2 with '-mark-ids s1,s2', or '-mark-ids s@1, s@2. The supported \
          prefixes are: 's' (symbolic value id), 'b' (borrow id), 'a' \
          (abstraction id), 'r' (region id), 'f' (pure free variable id)." );
+      ("-loop-graphs-only",
+       Arg.String (fun dir -> LoopGraph.directory := dir; graphs_only := true),
+       " Export outer-exit graphs and stop after the pre-passes");
+      ("-loop-graphs", Arg.Set_string LoopGraph.directory,
+       " Export before/after graphs for outer-exit lowering into a directory");
       ("-no-name-snapshots", Arg.Clear name_snapshots,
        " Skip per-statement variable naming snapshots to reduce memory usage");
       ("-sequential", Arg.Clear parallel, " Execute sequentially");
@@ -761,7 +767,8 @@ let () =
 
       (* Translate or borrow-check the crate *)
       let extracted_opaque = ref false in
-      if !borrow_check then Aeneas.BorrowCheck.borrow_check_crate m marked_ids
+      if !graphs_only then ()
+      else if !borrow_check then Aeneas.BorrowCheck.borrow_check_crate m marked_ids
       else
         Aeneas.Translate.translate_crate filename dest_dir !Config.subdir m
           extracted_opaque marked_ids;

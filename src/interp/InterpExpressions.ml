@@ -396,6 +396,7 @@ let eval_operand_no_reorganize (config : config) (span : Meta.span)
   | Constant cv -> begin
       [%ldebug "constant of type: " ^ ty_to_string ctx cv.ty];
       match cv.kind with
+      | CAdt (None, []) when ty_is_unit cv.ty -> (mk_unit_value, ctx, fun e -> e)
       | CBool _ | CInteger _ | CChar _ | CFloat _ -> (
           [%ldebug "scalar constant"];
           match cv.ty with

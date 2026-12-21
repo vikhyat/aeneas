@@ -61,6 +61,7 @@
   ExtractName
   ExtractTypes
   FormatCompat
+  ForwardCalls
   FunsAnalysis
   GitVersion
   Identifiers
@@ -85,6 +86,7 @@
   LlbcAst
   LlbcAstUtils
   LoopControl
+  LoopGraph
   LlbcOfJson
   Logging
   EmitJson

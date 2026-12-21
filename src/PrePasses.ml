@@ -712,7 +712,9 @@ let update_loops (crate : crate) (f : fun_decl) : fun_decl =
                 Some id
             | _ -> found) crate.type_decls None
         in
-        StructuredBody (LoopControl.lower_outer_exits option_id body)
+        let lowered = LoopControl.lower_outer_exits option_id body in
+        if !LoopGraph.directory <> "" then LoopGraph.write f.def_id option_id body lowered;
+        StructuredBody lowered
     | StructuredBody body ->
         StructuredBody { body with body = visitor#visit_block 0 body.body }
     | other -> other
@@ -2095,7 +2097,7 @@ let fix_closure_lifetimes (crate : crate) (f : fun_decl) : fun_decl =
   (* In a by-value closure the tuple argument may supply the return
      lifetime, even through an aggregate. Only consider one shared input
      lifetime and one otherwise unbound output, never a mutable reference. *)
-  let shared_region ty =
+  let shared_region ?(aggregate = false) ty =
     let shared = ref false in
     let regions = ref RegionSet.empty in
     let visitor = object
@@ -2109,7 +2111,7 @@ let fix_closure_lifetimes (crate : crate) (f : fun_decl) : fun_decl =
     try
       visitor#visit_ty () ty;
       match RegionSet.elements !regions with
-      | [RVar (Free _ as r)] when !shared -> Some r
+      | [RVar (Free _ as r)] when !shared || aggregate -> Some r
       | _ -> None
     with Utils.Found -> None
   in
@@ -2163,6 +2165,67 @@ let fix_closure_lifetimes (crate : crate) (f : fun_decl) : fun_decl =
         | _ -> None)
     | _ -> None
   in
+  (* For an owned, nullary closure returning an aggregate, track the
+     shared reborrows actually moved into the result. Each source must
+     outlive the result; distinct capture lifetimes need not be equal.
+     Only follow straight-line construction and ownership-preserving
+     library calls. Unknown producers leave the signature unchanged. *)
+  let aggregate_result fields body out =
+    let sources = Hashtbl.create 16 in
+    let from_move = function
+      | Move { kind = PlaceLocal id; _ } -> (
+          match Hashtbl.find_opt sources id with
+          | Some rs -> Hashtbl.remove sources id; rs
+          | None -> raise Utils.Found)
+      | _ -> raise Utils.Found
+    in
+    let into_vec = NameMatcher.parse_pattern "alloc::slice::{[@T]}::into_vec" in
+    let propagate (s : statement) =
+      match s.kind with
+      | StorageLive id | StorageDead id -> Hashtbl.remove sources id
+      | Assign ({ kind = PlaceLocal id; _ }, _)
+      | Call (_, { kind = PlaceLocal id; _ }, _) when LocalId.to_int id = 1 ->
+          raise Utils.Found
+      | Assign ({ kind = PlaceLocal id; _ },
+          RvRef ({ kind = PlaceProjection (
+            { kind = PlaceProjection (
+              { kind = PlaceLocal state; _ }, Field (None, index)); _ },
+            Deref); _ }, BShared, _)) when LocalId.to_int state = 1 -> (
+          match List.nth_opt fields (FieldId.to_int index) with
+          | Some (TRef (RVar (Free _ as r), TScalar _, RShared)) ->
+              Hashtbl.replace sources id (RegionSet.singleton (RVar r))
+          | _ -> raise Utils.Found)
+      | Assign ({ kind = PlaceLocal id; _ },
+          Aggregate ((AggregatedAdt (_, None, None) | AggregatedArray _), args)) ->
+          Hashtbl.replace sources id
+            (List.fold_left (fun rs arg -> RegionSet.union rs (from_move arg))
+               RegionSet.empty args)
+      | Assign ({ kind = PlaceLocal id; _ },
+          (Use (arg, _) | UnaryOp (Cast (CastUnsize (_, MetaLength _, _)), arg))) ->
+          Hashtbl.replace sources id (from_move arg)
+      | Call ({ func = FnOpRegular { kind = Fun fid; _ }; args = [arg]; _ },
+              { kind = PlaceLocal id; _ }, _) -> (
+          match FunDeclId.Map.find_opt fid crate.fun_decls with
+          | Some callee when callee.item_meta.diagnostic_item = Some "box_new"
+              || ExtractName.match_name crate into_vec callee.item_meta.name ->
+              Hashtbl.replace sources id (from_move arg)
+          | _ -> raise Utils.Found)
+      | _ -> raise Utils.Found
+    in
+    try
+      let rec until_return = function
+        | [] -> raise Utils.Found
+        | ({ kind = Return; _ } : statement) :: _ -> ()
+        | s :: rest -> propagate s; until_return rest
+      in
+      until_return body;
+      let rs = Hashtbl.find sources LocalId.zero in
+      if RegionSet.is_empty rs then raise Utils.Found;
+      let outlives = RegionSet.elements rs |> List.map (fun r ->
+        { binder_regions = []; outlives = []; binder_value = (r, RVar out) }) in
+      { f with generics = { f.generics with outlives } }
+    with Utils.Found | Not_found -> f
+  in
   match f.signature.inputs with
   | [TAdt { id; generics; builtin = None }; args]
     when (match TypeDeclId.Map.find_opt id crate.type_decls with
@@ -2184,6 +2247,18 @@ let fix_closure_lifetimes (crate : crate) (f : fun_decl) : fun_decl =
                 r_subst = (fun r -> RVar (if r = out then input else r)) } in
               let output = Substitute.ty_substitute subst f.signature.output in
               { f with signature = { f.signature with output } }
+          | _ -> f)
+      | None when Charon.TypesUtils.ty_is_unit args && f.generics.outlives = [] -> (
+          match shared_region ~aggregate:true f.signature.output, f.body with
+          | Some out, StructuredBody body ->
+              let decl = TypeDeclId.Map.find id crate.type_decls in
+              let fields = Substitute.type_decl_get_instantiated_variants_fields_types
+                f.item_meta.span decl generics |> List.concat_map snd in
+              if List.for_all (function
+                    | TRef (RVar (Free _ as r), TScalar _, RShared) -> r <> out
+                    | _ -> false) fields then
+                aggregate_result fields body.body.statements out
+              else f
           | _ -> f)
       | _ -> f)
   | [] -> f
@@ -2579,6 +2654,7 @@ let apply_passes (crate : crate) : crate =
       ("fix_closure_lifetimes", fix_closure_lifetimes);
       ("fix_closure_signature_regions", fix_closure_signature_regions);
       ("fix_anon_const_initializers", fix_anon_const_initializers);
+      ("forward_calls", ForwardCalls.rewrite);
       ("erase_body_regions", erase_body_regions);
       ("remove_unreachable", remove_unreachable);
       ("update_loop", update_loops);

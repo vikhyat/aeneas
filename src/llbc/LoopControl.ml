@@ -212,13 +212,27 @@ let lower_outer_exits option_id (body : expr_body) =
       scan#visit_block 0 loop;
     if !count <> 1 || not !escapes then (loop, tail)
     else
+      (* The prefix moves inside d+1 additional loops. Calls and
+         assertions can contain cleanup blocks whose outward jumps
+         still refer to labels surrounding the original prefix. *)
+      let under_loops extra =
+        let shift = object
+          inherit [_] map_statement_base as super
+          method! visit_Loop depth b = super#visit_Loop (depth + 1) b
+          method! visit_Break depth n =
+            Break (if n < depth then n else n + extra)
+          method! visit_Continue depth n =
+            Continue (if n < depth then n else n + extra)
+        end in
+        List.map (shift#visit_statement 0) prefix
+      in
       let sink = object (self)
         inherit [_] map_statement_base as super
         method! visit_Loop d b = super#visit_Loop (d + 1) b
         method! visit_block d b =
           let update (st : statement) =
             match st.kind with
-            | Break n when n = d -> prefix @ [st]
+            | Break n when n = d -> under_loops (d + 1) @ [st]
             | _ -> [self#visit_statement d st]
           in
           { b with statements = List.concat_map update b.statements }

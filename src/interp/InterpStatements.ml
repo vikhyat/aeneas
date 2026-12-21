@@ -638,6 +638,24 @@ let eval_global_as_fresh_symbolic_value (span : Meta.span)
       in
       (ctx, mk_tvalue_from_symbolic_value sval, ty, cc)
 
+(* The first fallthrough edge carries the common suffix. Each original
+   fallthrough branch ends in its own Join. Other edges keep their terminals. *)
+let assemble_mixed_join span (layout : statement_eval_res list) joins terminals =
+  let rec build next acc layout joins terminals =
+    match (layout, joins, terminals, next) with
+    | [], [], [], Some next -> (List.rev acc, next)
+    | Unit :: rest, join :: joins, e :: terminals, None ->
+        build (Some e) (join :: acc) rest joins terminals
+    | Unit :: rest, join :: joins, _, Some _ ->
+        build next (join :: acc) rest joins terminals
+    | (Break _ | Continue _) :: rest, _, e :: terminals, _ ->
+        (* A forward label can turn a break into an enclosing Join. Restore
+           its handler before translating the entire outgoing continuation. *)
+        build next (SA.OuterExit e :: acc) rest joins terminals
+    | _ -> [%internal_error] span
+  in
+  build None [] layout joins terminals
+
 (** Evaluate a statement. *)
 let rec eval_statement (config : config) (st : statement) : stl_cm_fun =
  fun ctx ->
@@ -974,13 +992,7 @@ and eval_switch_raw (config : config) (span : Meta.span) (data : switch_data)
               | [ e_true; e_false ] -> cf_bool (e_true, e_false)
               | _ -> [%internal_error] span
             in
-            if join then
-              try eval_switch_with_join config span cc ctx0 ctx_resl
-              with Errors.RFailure ->
-                (* If the join threw a recoverable error we do not join
-                   and simply duplicate the code *)
-                (ctx_resl, cc)
-            else (ctx_resl, cc)
+            finish_switch config span ~join cc ctx0 ctx_resl
         | VLiteral (VScalar sv), TScalar (TInteger _ as int_ty) ->
             (* Sanity check *)
             [%sanity_check] span (Scalars.get_ty sv = scalar_as_integer int_ty);
@@ -1031,16 +1043,7 @@ and eval_switch_raw (config : config) (span : Meta.span) (data : switch_data)
               cf_int (el, e_otherwise)
             in
             let cf = cc_comp cc cf in
-            if join then
-              (* Join the contexts *)
-              try eval_switch_with_join config span cf ctx0 resl
-              with Errors.RFailure ->
-                (* If the join threw a recoverable error we do not join
-                   and simply duplicate the code *)
-                (resl, cf)
-            else
-              (* Do not join the contexts: compose the continuations and continue *)
-              (resl, cf)
+            finish_switch config span ~join cf ctx0 resl
         | _ -> [%craise] span "Unsupported switch scrutinee"
       in
       (* Compose *)
@@ -1090,19 +1093,30 @@ and eval_switch_raw (config : config) (span : Meta.span) (data : switch_data)
             in
             let ctx_resl, cf = comp_seqs __FILE__ __LINE__ span resl in
             let cc = cc_comp cf_expand cf in
-            if join then (* Join the contexts *)
-              try eval_switch_with_join config span cc ctx0 ctx_resl
-              with Errors.RFailure ->
-                (* If the join threw a recoverable error we do not join
-                   and simply duplicate the code *)
-                (ctx_resl, cc)
-            else
-              (* Compose the continuations *)
-              (ctx_resl, cc)
+            finish_switch config span ~join cc ctx0 ctx_resl
         | _ -> [%craise] span "Inconsistent state"
       in
       (* Compose *)
       (ctx_resl, cc_comp cf_read_p cf_match)
+
+(* Keep the existing homogeneous join policy. For a mixed switch, only
+   fallthrough states feed the common suffix. Loop exits remain independent.
+   A panic already terminates in the branch with no outgoing state. The
+   bound expression retains the enclosing panic handler. *)
+and finish_switch config span ~join cf ctx0 results =
+  try
+    if join then eval_switch_with_join config span cf ctx0 results
+    else if config.mode = SymbolicMode then
+      let units, exits = List.partition (fun (_, r) -> r = Unit) results in
+      match (units, exits) with
+      | _ :: _ :: _, _ :: _
+        when List.for_all
+               (function _, (Break _ | Continue _) -> true | _ -> false)
+               exits ->
+          eval_switch_with_join ~mixed:results config span cf ctx0 units
+      | _ -> (results, cf)
+    else (results, cf)
+  with Errors.RFailure -> (results, cf)
 
 (** Evaluate a switch in case we need to branch and want to join the contexts
     afterwards.
@@ -1119,17 +1133,12 @@ and eval_switch_raw (config : config) (span : Meta.span) (data : switch_data)
       execution because of a panic statement). The continuation expects the
       symbolic expression for what happens at the end of the branch, and
       reconstructs the expression for the full branch. *)
-and eval_switch_with_join (config : config) (span : Meta.span)
+and eval_switch_with_join ?mixed (config : config) (span : Meta.span)
     (cf : SA.expr list -> SA.expr) (ctx0 : eval_ctx)
     (ctx_resl : (eval_ctx * statement_eval_res) list) :
     (eval_ctx * statement_eval_res) list * (SA.expr list -> SA.expr) =
-  (* Count the number of contexts to join.
-
-     Note that all evaluation results should be [Unit]: break, continue and
-     return should not happen as we attempt to join only if the code in the
-     branches doesn't contain break, etc. instructions. It can also not be
-     panic as once we reach a panic we stop the symbolic execution (we simply
-     synthesize a panic node in the symbolic AST). *)
+  (* Only fallthrough states participate in the join. For mixed switches
+     [mixed] records all original edges for continuation reconstruction. *)
   [%sanity_check] span (List.for_all (fun (_, res) -> res = Unit) ctx_resl);
   let ctxl = List.map fst ctx_resl in
   let num_units = List.length ctxl in
@@ -1164,7 +1173,7 @@ and eval_switch_with_join (config : config) (span : Meta.span)
     (* Note that we make the join *recoverable*: if the join fails (because
        it requires supporting some unsupported case) it is possible to recover
        from it, in which case we simply duplicate the code after the switch *)
-    let _, joined_ctx =
+    let simplified, joined_ctx =
       InterpJoin.join_ctxs_list config span ~recoverable:!Config.recover_joins
         ~with_abs_conts:true Join ctx_to_join
     in
@@ -1208,7 +1217,17 @@ and eval_switch_with_join (config : config) (span : Meta.span)
     in
     let output_abs_ids = List.map (fun (abs : abs) -> abs.abs_id) output_abs in
 
-    let fixed_aids = InterpJoinCore.compute_fixed_abs_ids ctx0 joined_ctx in
+    (* A borrow can end on every fallthrough path. Its enclosing group
+       may then differ from the incoming state yet agree in all the
+       simplified branches. Preserve these common groups during replay. *)
+    let fixed_aids =
+      let fixed ctx = InterpJoinCore.compute_fixed_abs_ids ctx joined_ctx in
+      let common =
+        List.fold_left (fun ids ctx -> AbsId.Set.inter ids (fixed ctx))
+          (fixed (List.hd simplified)) (List.tl simplified)
+      in
+      AbsId.Set.union (fixed ctx0) common
+    in
     let fixed_dids = Contexts.ctx_get_dummy_var_ids ctx0 in
 
     (* Match every context resulting from evaluating a branch (there should be
@@ -1243,33 +1262,49 @@ and eval_switch_with_join (config : config) (span : Meta.span)
     in
     let resl = List.map match_ctx ctxl in
 
-    (* We can now call the continuation introduced when branching to group the
-       expressions of the branches into a single branching expression (i.e.,
-       we group the expressions for the [then] and [else] branches into a single
-       [if then else] expression. *)
+    let joined = (joined_ctx, Unit) in
+    let results =
+      match mixed with
+      | None -> [ joined ]
+      | Some edges ->
+          let seen = ref false in
+          List.filter_map
+            (function
+              | _, Unit when !seen -> None
+              | _, Unit ->
+                  seen := true;
+                  Some joined
+              | edge -> Some edge)
+            edges
+    in
     if config.results_only then
-      ([ (joined_ctx, Unit) ],
-       fun _ -> [%craise] span "Cannot synthesize a discarded join")
+      (results, fun _ -> [%craise] span "Cannot synthesize a discarded join")
     else
-      let bound_expr = cf resl in
-
-      (* Generate the let expression *)
-      let cf (el : SA.expr list) : SA.expr =
-        match el with
-        | [ next_expr ] ->
-            Let
-              {
-                bound_expr;
-                out_svalues = output_svalues;
-                out_abs = output_abs;
-                next_expr;
-                span;
-              }
-        | _ -> [%internal_error] span
+      let bind ~mixed_exits bound_expr next_expr : SA.expr =
+        Let
+          {
+            bound_expr;
+            out_svalues = output_svalues;
+            out_abs = output_abs;
+            next_expr;
+            mixed_exits;
+            span;
+          }
       in
-
-      (* Output the joined context *)
-      ([ (joined_ctx, Unit) ], cf))
+      let synthesize =
+        match mixed with
+        | None ->
+            let bound_expr = cf resl in
+            cc_singleton __FILE__ __LINE__ span (bind ~mixed_exits:false bound_expr)
+        | Some edges ->
+            let layout = List.map snd edges in
+            fun terminals ->
+              let branches, next_expr =
+                assemble_mixed_join span layout resl terminals
+              in
+              bind ~mixed_exits:true (cf branches) next_expr
+      in
+      (results, synthesize))
 
 (** Evaluate a function call (auxiliary helper for [eval_statement]) *)
 and eval_function_call (config : config) (span : Meta.span) (call : call)

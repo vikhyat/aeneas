@@ -7,6 +7,8 @@ open InterpUtils
 open InterpBorrowsCore
 
 type updt_env_kind =
+  | ReservationInLeft of BorrowId.id * SharedBorrowId.id
+  | ReservationInRight of BorrowId.id * SharedBorrowId.id
   | AbsInLeft of AbsId.id
   | LoanInLeft of BorrowId.id
   | LoansInLeft of BorrowId.Set.t
@@ -14,6 +16,19 @@ type updt_env_kind =
   | LoanInRight of BorrowId.id
   | LoansInRight of BorrowId.Set.t
 [@@deriving show]
+
+(* An early exit during argument evaluation abandons a two-phase receiver.
+   End only that reservation. Its loan may still have other readers, including
+   shared borrow projections in abstractions. *)
+let abandon_reservation config span bid sid ctx =
+  let id = UShared (bid, sid) in
+  (match lookup_borrow_opt span ek_all id ctx with
+  | Some (Concrete (VReservedMutBorrow _)) -> ()
+  | _ -> [%internal_error] span);
+  let ctx, cc = InterpBorrows.end_borrow config span id ctx in
+  let ids, _ = compute_ctx_ids ctx in
+  if BorrowId.Set.mem bid ids.non_unique_shared_borrow_ids then (ctx, cc)
+  else Cps.comp cc (InterpBorrows.end_loan config span bid ctx)
 
 (** Utility exception *)
 exception ValueMatchFailure of updt_env_kind

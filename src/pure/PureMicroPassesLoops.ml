@@ -1281,11 +1281,30 @@ let compute_loop_useless_inputs (span : Meta.span) (ctx : ctx)
   (* *)
   (constant_inputs_set, keep)
 
+(* The arity rewrite follows tail positions, not locally bound functions.
+   Keep the original interface when a continuation also emits loop exits.
+   An inner loop owns its own exits. *)
+let has_local_loop_exits (loop : loop) =
+  let scan =
+    object
+      inherit [_] iter_expr as super
+      method! visit_Loop _ _ = ()
+      method! visit_Lambda _ pat body = super#visit_Lambda true pat body
+      method! visit_texpr in_lambda e =
+        if in_lambda && is_loop_result_fail_break_continue e then raise Utils.Found;
+        super#visit_texpr in_lambda e
+    end
+  in
+  try scan#visit_texpr false loop.loop_body.loop_body; false
+  with Utils.Found -> true
+
 (** Small helper to filter the useless inputs/outputs of a loop: update a loop
     body bound in a let-binding *)
 let filter_loop_useless_inputs_outputs_update_loop_body (span : Meta.span)
     (ctx : ctx) ~(filter_constant_inputs : bool) (pat : tpat) (loop : loop)
     (next : texpr) : tpat * loop * texpr =
+  if has_local_loop_exits loop then (pat, loop, next)
+  else
   let body = loop.loop_body in
 
   (* Analyze the body *)
@@ -3319,6 +3338,8 @@ let filter_loop_useless_inputs_visitor (ctx : ctx) (def : fun_decl) =
     inherit [_] map_expr
 
     method! visit_Loop _ loop =
+      if has_local_loop_exits loop then Loop loop
+      else (
       [%ldebug
         "loop before filtering the useless inputs:\n" ^ loop_to_string ctx loop];
 
@@ -3422,7 +3443,7 @@ let filter_loop_useless_inputs_visitor (ctx : ctx) (def : fun_decl) =
       [%ldebug
         "loop after filtering the useless inputs:\n" ^ loop_to_string ctx loop];
 
-      Loop loop
+      Loop loop)
   end
 
 let filter_loop_useless_inputs =

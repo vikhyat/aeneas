@@ -117,6 +117,7 @@ let rec expr_to_string (env : fmt_env) (indent : string) (indent_incr : string)
   | LoopBreak (ectx, loop_id, values, abs) ->
       loop_continue_break_to_string env indent indent_incr ~is_continue:false
         ectx loop_id values abs
+  | OuterExit e -> expr_to_string env indent indent_incr e
   | Join (ectx, values, abs) ->
       join_to_string env indent indent_incr ectx values abs
   | Let lete -> let_expr_to_string env indent indent_incr lete

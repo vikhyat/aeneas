@@ -409,6 +409,15 @@ module MakeMatcher (M : PrimMatcher) : Matcher = struct
                 M.match_mut_borrows match_rec ctx0 ctx1 ty bid0 bv0 bid1 bv1 bv
               in
               VMutBorrow (bid, bv)
+          | VReservedMutBorrow (bid0, sid0), VReservedMutBorrow (bid1, sid1)
+            when bid0 = bid1 && sid0 = sid1 ->
+              (* A two-phase receiver stays reserved while evaluating its
+                 arguments. Match its shared loan without activating it or
+                 merging distinct reservations. *)
+              let bid, _ =
+                M.match_shared_borrows match_rec ctx0 ctx1 ty bid0 sid0 bid1 sid1
+              in
+              VReservedMutBorrow (bid, sid0)
           | VReservedMutBorrow _, _
           | _, VReservedMutBorrow _
           | VSharedBorrow _, VMutBorrow _
@@ -1531,6 +1540,26 @@ module MakeJoinMatcher (S : MatchJoinState) : PrimMatcher = struct
   let match_symbolic_with_other (_ : tvalue_matcher) (ctx0 : eval_ctx)
       (ctx1 : eval_ctx) ~(symbolic_is_left : bool) (sv : symbolic_value)
       (v : tvalue) : tvalue =
+    (* A call may leave a field loan in an aggregate. Return the
+       loan through the ordinary abstraction-ending checks on that
+       side before generalizing the aggregate. Never retire a concrete
+       mutable reference or an outstanding shared reader here. *)
+    if ty_has_erased_regions v.ty then (
+      let owner = if symbolic_is_left then ctx1 else ctx0 in
+      let retry id =
+        raise (ValueMatchFailure
+          (if symbolic_is_left then LoanInRight id else LoanInLeft id))
+      in
+      match get_first_outer_loan_or_borrow_in_value false v with
+      | Some (LoanContent (VMutLoan id)) -> (
+          match lookup_borrow_opt span ek_all (UMut id) owner with
+          | Some (Abstract (AMutBorrow _)) -> retry id
+          | _ -> ())
+      | Some (LoanContent (VSharedLoan (id, _))) ->
+          let ids, _ = compute_ctx_ids owner in
+          if not (BorrowId.Set.mem id ids.non_unique_shared_borrow_ids) then
+            retry id
+      | _ -> ());
     let sv = mk_tvalue_from_symbolic_value sv in
     let v0, v1 = if symbolic_is_left then (sv, v) else (v, sv) in
     to_symbolic_value_with_borrows ctx0 ctx1 v0 v1
@@ -1541,6 +1570,13 @@ module MakeJoinMatcher (S : MatchJoinState) : PrimMatcher = struct
     (* A temporary mutable reference to an iterator can die at a join.
        Give its current value back before dropping the dead local. *)
     (match v.value with
+    | VBorrow (VReservedMutBorrow (bid, sid)) ->
+        (* The call is unreachable on this edge. A reservation is neither
+           an activated mutable borrow nor an abstraction output. *)
+        raise
+          (ValueMatchFailure
+             (if value_is_left then ReservationInLeft (bid, sid)
+              else ReservationInRight (bid, sid)))
     | VBorrow (VMutBorrow (bid, child)) when ty_has_erased_regions child.ty ->
         raise (ValueMatchFailure
           (if value_is_left then LoanInLeft bid else LoanInRight bid))
@@ -2806,13 +2842,16 @@ let prepare_match_ctx_with_target (config : config) (span : Meta.span)
       (* Exception: end the corresponding borrows, and continue *)
       let ctx, cc =
         match e with
+        | ReservationInRight (bid, sid) ->
+            abandon_reservation config span bid sid tgt_ctx
         | LoanInRight bid ->
             [%ldebug "LoanInRight: " ^ BorrowId.to_string bid];
             InterpBorrows.end_loan config span bid tgt_ctx
         | LoansInRight bids ->
             [%ldebug "LoansInRight: " ^ BorrowId.Set.to_string None bids];
             InterpBorrows.end_loans config span bids tgt_ctx
-        | AbsInRight _ | AbsInLeft _ | LoanInLeft _ | LoansInLeft _ ->
+        | ReservationInLeft _ | AbsInRight _ | AbsInLeft _ | LoanInLeft _
+        | LoansInLeft _ ->
             [%craise] span "Unexpected"
       in
       comp cc (reorganize_join_tgt ctx)

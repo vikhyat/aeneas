@@ -258,6 +258,10 @@ let rec translate_expr (e : S.expr) (ctx : bs_ctx) : texpr =
       translate_continue_break ctx ~continue:false ectx loop_id input_values
         input_abs
   | Let lete -> translate_let ctx lete
+  | OuterExit e -> (
+      match ctx.join_stack with
+      | _ :: join_stack -> translate_expr e { ctx with join_stack }
+      | [] -> [%internal_error] ctx.span)
   | Join (ectx, input_values, input_abs) ->
       translate_join ctx ectx input_values input_abs
   | TargetDispatch (input_svs, targets) ->
@@ -1761,6 +1765,7 @@ and translate_forward_end (return_value : (C.eval_ctx * V.tvalue) option)
                     ctx.backward_inputs;
                 mk_return = Some mk_return;
                 mk_panic = Some mk_panic;
+                join_stack = [];
               }
             in
             (ctx, backward_inputs)
@@ -2016,6 +2021,7 @@ and translate_loop (loop : S.loop) (ctx0 : bs_ctx) : texpr =
         mk_return = None;
         mk_continue = Some mk_continue;
         mk_break = Some mk_break;
+        join_stack = [];
       }
     in
 
@@ -2145,33 +2151,51 @@ and translate_let (ctx0 : bs_ctx) (lete : S.let_expr) : texpr =
     ^ "\n\n- translated outputs:\n"
     ^ String.concat "\n" (List.map (tpat_to_string ctx) outputs)];
 
-  (* Translate the bound expression *)
-  let bound_e =
-    (* Update the [mk_panic], [mk_continue], etc. functions *)
-    let output_ty = output.ty in
-    let mk_panic =
-      mk_result_fail_texpr_with_error_id ctx.span error_failure_id output_ty
+  if lete.mixed_exits then (
+    (* Translate the continuation with the outer handlers and join outputs.
+       Branches start before these bindings and override only fallthrough. *)
+    let next_e = translate_expr lete.next_expr ctx in
+    let continuation = mk_closed_lambda ctx.span output next_e in
+    let branch_ctx, k = fresh_var (Some "join") continuation.ty ctx0 in
+    let fn = mk_texpr_from_fvar k in
+    let mk_join (ctx : bs_ctx) (arg : texpr) =
+      [%sanity_check] ctx.span (arg.ty = output.ty);
+      [%add_loc] mk_app ctx.span fn arg
     in
-    let ctx =
-      {
-        ctx with
-        mk_panic = Some mk_panic;
-        mk_return = None;
-        mk_continue = None;
-        mk_break = None;
-      }
-    in
-
+    let branch_ctx = { branch_ctx with join_stack = mk_join :: branch_ctx.join_stack } in
+    let bound_e = translate_expr lete.bound_expr branch_ctx in
+    [%sanity_check] ctx.span (bound_e.ty = next_e.ty);
+    [%add_loc] mk_closed_checked_let ctx0 false (mk_tpat_from_fvar None k)
+      continuation bound_e)
+  else (
     (* Translate the bound expression *)
-    translate_expr lete.bound_expr ctx
-  in
-  [%ltrace "- bound expression:\n" ^ texpr_to_string ctx bound_e];
+    let bound_e =
+      (* Update the [mk_panic], [mk_continue], etc. functions *)
+      let output_ty = output.ty in
+      let mk_panic =
+        mk_result_fail_texpr_with_error_id ctx.span error_failure_id output_ty
+      in
+      let ctx =
+        {
+          ctx with
+          mk_panic = Some mk_panic;
+          mk_return = None;
+          mk_continue = None;
+          mk_break = None;
+          join_stack = [];
+        }
+      in
 
-  (* Translate the next expression *)
-  let next_e = translate_expr lete.next_expr ctx in
+      (* Translate the bound expression *)
+      translate_expr lete.bound_expr ctx
+    in
+    [%ltrace "- bound expression:\n" ^ texpr_to_string ctx bound_e];
 
-  (* Create the let-binding *)
-  [%add_loc] mk_closed_checked_let ctx true output bound_e next_e
+    (* Translate the next expression *)
+    let next_e = translate_expr lete.next_expr ctx in
+
+    (* Create the let-binding *)
+    [%add_loc] mk_closed_checked_let ctx true output bound_e next_e)
 
 and translate_join (ctx : bs_ctx) (ectx : C.eval_ctx)
     (input_values : V.tvalue list) (input_abs : V.abs list) : texpr =
@@ -2191,7 +2215,9 @@ and translate_join (ctx : bs_ctx) (ectx : C.eval_ctx)
      depending on whether we reach a break or a continue *)
   let outputs = values @ conts in
   let output = mk_simpl_tuple_texpr ctx.span outputs in
-  mk_result_ok_texpr ctx.span output
+  match ctx.join_stack with
+  | apply :: _ -> apply ctx output
+  | [] -> mk_result_ok_texpr ctx.span output
 
 and translate_substitute_abs_ids (ctx : bs_ctx) (eid : S.symbolic_expr_id)
     (aids : V.abs_id V.AbsId.Map.t) (e : S.expr) : texpr =

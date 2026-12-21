@@ -231,6 +231,8 @@ type expr =
   | LoopBreak of (Contexts.eval_ctx[@opaque]) * loop_id * tvalue list * abs list
   | Loop of loop  (** Loop: call to a loop *)
   | Let of let_expr  (** A let binding. See the comments for [let_expr]. *)
+  | OuterExit of expr
+      (** The terminal came from the enclosing scope of a mixed branch. *)
   | Join of (Contexts.eval_ctx[@opaque]) * tvalue list * abs list
       (** The output of an expression which is bound (this is the result of
           matching the context at the end of a branch with the joined context).
@@ -302,6 +304,9 @@ and loop = {
     [if then else]): the resulting pure code binds the "output" of the
     [if then else]. *)
 and let_expr = {
+  mixed_exits : bool;
+      (** Some arms leave the enclosing loop directly. Only a Join
+          invokes the shared continuation in [next_expr]. *)
   bound_expr : expr;  (** The bound expression *)
   out_svalues : symbolic_value list;
       (** The symbolic values introduced in the joined environment (those are

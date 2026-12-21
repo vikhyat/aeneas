@@ -982,6 +982,12 @@ let join_ctxs_list (config : config) (span : Meta.span)
         let ctx =
           (* TODO: simplify *)
           match err with
+          | ReservationInRight (bid, sid) ->
+              fst (abandon_reservation config span bid sid ctx)
+          | ReservationInLeft (bid, sid) ->
+              joined_ctx :=
+                fst (abandon_reservation config span bid sid !joined_ctx);
+              ctx
           | LoanInRight bid ->
               InterpBorrows.end_loan_no_synth config span bid ctx
           | LoansInRight bids ->
@@ -1168,6 +1174,12 @@ let loop_join_break_ctxs (config : config) (span : Meta.span)
             let ctx =
               (* TODO: simplify *)
               match err with
+              | ReservationInRight (bid, sid) ->
+                  fst (abandon_reservation config span bid sid ctx)
+              | ReservationInLeft (bid, sid) ->
+                  joined_ctx :=
+                    fst (abandon_reservation config span bid sid !joined_ctx);
+                  ctx
               | LoanInRight bid ->
                   InterpBorrows.end_loan_no_synth config span bid ctx
               | LoansInRight bids ->

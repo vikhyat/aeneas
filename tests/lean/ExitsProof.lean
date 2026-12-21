@@ -23,3 +23,11 @@ theorem outer_dispatch (n n' k k' : U32) (stop exit again : Bool)
   simp only [labeled_loop0.body, h, step, ite_true, bind_ok, inner]
   cases again <;> cases exit <;> rfl
 #print axioms outer_dispatch
+
+theorem forward_spec (x y : Bool) :
+    forward x y =
+      (if x then Result.ok (if y then 7#u32 else 2#u32)
+       else if y then 1#u32 + 3#u32 else Result.ok 1#u32) := by
+  cases x <;> cases y <;> rfl
+
+#print axioms forward_spec

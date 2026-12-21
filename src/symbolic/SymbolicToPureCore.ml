@@ -234,6 +234,9 @@ type bs_ctx = {
           We initialize this at [None]. *)
   mk_continue : (bs_ctx -> texpr -> texpr) option;
   mk_break : (bs_ctx -> texpr -> texpr) option;
+  join_stack : (bs_ctx -> texpr -> texpr) list;
+      (** A mixed-exit branch calls its local continuation on fallthrough.
+          Ordinary joins return the output tuple in the result monad. *)
   mut_borrow_to_consumed : texpr V.BorrowId.Map.t;
       (** A map from mutable borrows consumed by region abstractions to consumed
           values.

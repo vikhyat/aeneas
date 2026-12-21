@@ -107,11 +107,23 @@ let synthesize_symbolic_expansion_no_branching (span : Meta.span)
     (e : expr) : expr =
   synthesize_symbolic_expansion span sv place [ Some see ] [ e ]
 
+(* Delayed expressions use the environment to resolve loans. An uninitialized
+   local cannot contain a loan, and its binder is already in the mplace.
+   Compact before constructing the closure, never on the interpreter state. *)
+let expression_context (ctx : Contexts.eval_ctx) =
+  if !Config.name_snapshots then ctx
+  else
+    let open Contexts in
+    let env = List.filter (function
+      | EBinding (BVar _, { value = VBottom; _ }) -> false
+      | _ -> true) ctx.env in
+    { ctx with env }
+
 let synthesize_function_call (span : Meta.span) (call_id : call_id)
     (ctx : Contexts.eval_ctx) (sg : (fun_sig * inst_fun_sig) option)
     (abstractions : AbsId.id list) (generics : generic_args)
     (args : tvalue list) (args_places : mplace option list)
-    (dest : symbolic_value) (dest_place : mplace option) (e : expr) : expr =
+    (dest : symbolic_value) (dest_place : mplace option) : expr -> expr =
   let sg, inst_sg =
     match sg with
     | Some (sg, inst_sg) -> (Some sg, Some inst_sg)
@@ -121,7 +133,7 @@ let synthesize_function_call (span : Meta.span) (call_id : call_id)
     {
       call_id;
       span;
-      ctx;
+      ctx = expression_context ctx;
       sg;
       inst_sg;
       abstractions;
@@ -132,7 +144,7 @@ let synthesize_function_call (span : Meta.span) (call_id : call_id)
       dest_place;
     }
   in
-  FunCall (call, e)
+  fun e -> FunCall (call, e)
 
 let synthesize_global_eval (gref : global_decl_ref) (dest : symbolic_value)
     (e : expr) : expr =
@@ -143,39 +155,42 @@ let synthesize_regular_function_call (span : Meta.span) (fun_id : fn_ptr_kind)
     (inst_sg : inst_fun_sig) (abstractions : AbsId.id list)
     (generics : generic_args) (args : tvalue list)
     (args_places : mplace option list) (dest : symbolic_value)
-    (dest_place : mplace option) (e : expr) : expr =
+    (dest_place : mplace option) : expr -> expr =
   synthesize_function_call span
     (Fun (fun_id, call_id))
     ctx
     (Some (sg, inst_sg))
-    abstractions generics args args_places dest dest_place e
+    abstractions generics args args_places dest dest_place
 
 let synthesize_unary_op (span : Meta.span) (ctx : Contexts.eval_ctx)
     (unop : unop) (arg : tvalue) (arg_place : mplace option)
-    (dest : symbolic_value) (dest_place : mplace option) (e : expr) : expr =
+    (dest : symbolic_value) (dest_place : mplace option) : expr -> expr =
   let generics = empty_generic_args in
   synthesize_function_call span (Unop unop) ctx None [] generics [ arg ]
-    [ arg_place ] dest dest_place e
+    [ arg_place ] dest dest_place
 
 let synthesize_binary_op (span : Meta.span) (ctx : Contexts.eval_ctx)
     (binop : binop) (arg0 : tvalue) (arg0_place : mplace option) (arg1 : tvalue)
     (arg1_place : mplace option) (dest : symbolic_value)
-    (dest_place : mplace option) (e : expr) : expr =
+    (dest_place : mplace option) : expr -> expr =
   let generics = empty_generic_args in
   synthesize_function_call span (Binop binop) ctx None [] generics
-    [ arg0; arg1 ] [ arg0_place; arg1_place ] dest dest_place e
+    [ arg0; arg1 ] [ arg0_place; arg1_place ] dest dest_place
 
 let synthesize_end_abs (ctx : Contexts.eval_ctx) (abs : abs) (level : int)
-    (e : expr) : expr =
-  EndAbs (ctx, abs, level, e)
+    : expr -> expr =
+  let ctx = expression_context ctx in
+  fun e -> EndAbs (ctx, abs, level, e)
 
 let synthesize_assignment (ctx : Contexts.eval_ctx) (lplace : mplace)
-    (rvalue : tvalue) (rplace : mplace option) (e : expr) : expr =
-  Meta (Assignment (ctx, lplace, rvalue, rplace), e)
+    (rvalue : tvalue) (rplace : mplace option) : expr -> expr =
+  let ctx = expression_context ctx in
+  fun e -> Meta (Assignment (ctx, lplace, rvalue, rplace), e)
 
 let synthesize_assertion (ctx : Contexts.eval_ctx) (expected : bool)
-    (v : tvalue) (e : expr) =
-  Assertion (ctx, expected, v, e)
+    (v : tvalue) =
+  let ctx = expression_context ctx in
+  fun e -> Assertion (ctx, expected, v, e)
 
 let save_snapshot (ctx : Contexts.eval_ctx) : expr -> expr =
   (* Note that we take care to generate the fresh meta id immediately, so

@@ -18,27 +18,13 @@ let loop_abs_reorder_and_add_info (span : Meta.span) (fixed_ids : ids_sets)
   let fp = reorder_fresh_abs span false fixed_ids.aids ctx in
 
   (* Introduce continuation expressions. *)
-  let add_abs_cont_to_abs (abs : abs) (loop_id : loop_id) : abs =
-    InterpAbs.add_abs_cont_to_abs span ctx abs (ELoop (abs.abs_id, loop_id))
+  let add_cont (abs : abs) =
+    match abs.kind with
+    | Loop loop_id ->
+        InterpAbs.add_abs_cont_to_abs span ctx abs (ELoop (abs.abs_id, loop_id))
+    | _ -> abs
   in
-  let add_abs_conts ctx =
-    let visitor =
-      object
-        inherit [_] map_eval_ctx
-
-        method! visit_abs _ abs =
-          match abs.kind with
-          | Loop loop_id -> add_abs_cont_to_abs abs loop_id
-          | _ -> abs
-      end
-    in
-    visitor#visit_eval_ctx () ctx
-  in
-
-  let fp = add_abs_conts fp in
-
-  (* Return *)
-  fp
+  ctx_map_abs add_cont fp
 
 (* TODO: remove the output ids_sets *)
 let compute_loop_entry_fixed_point (config : config) (span : Meta.span)
@@ -146,6 +132,7 @@ let compute_loop_entry_fixed_point (config : config) (span : Meta.span)
         (try_match_ctxs span ~check_equiv:true !fixed_ids lookup_shared_value
            lookup_shared_value ctx1 ctx2)
   in
+  let fixed_dids = ctx_get_dummy_var_ids ctx0 in
   let max_num_iter = Config.loop_fixed_point_max_num_iters in
   (* Keep a trace of the subsequent contexts we computed *)
   let tracing = Easy_logging.Logging.Trace >= log#effective_level in
@@ -203,7 +190,6 @@ let compute_loop_entry_fixed_point (config : config) (span : Meta.span)
 
       (* Reduce the context in order to reach a fixed-point *)
       let fixed_aids = InterpJoinCore.compute_fixed_abs_ids ctx0 ctx1 in
-      let fixed_dids = ctx_get_dummy_var_ids ctx0 in
       let ctx1 =
         InterpReduceCollapse.reduce_ctx config span ~with_abs_conts:false
           (Loop loop_id) fixed_aids fixed_dids ctx1
@@ -228,7 +214,7 @@ let compute_loop_entry_fixed_point (config : config) (span : Meta.span)
     "- fixed point:\n" ^ eval_ctx_to_string ~span:(Some span) ~filter:false fp];
 
   (* Update the region abstractions to introduce continuation expressions, etc. *)
-  update_fixed_ids [ fp ];
+  (* [equiv_ctxs] already intersected the fixed ids with [fp]. *)
   let fp = loop_abs_reorder_and_add_info span !fixed_ids fp in
 
   [%ltrace
@@ -343,32 +329,20 @@ let compute_loop_break_context (config : config) (span : Meta.span)
          Also update the kind of any fresh (non-fixed) abstraction to [Loop loop_id]:
          abstractions introduced by function calls inside the loop body should be
          treated as loop abstractions. *)
-      let add_abs_cont_to_abs (abs : abs) (loop_id : loop_id) : abs =
-        InterpAbs.add_abs_cont_to_abs span break_ctx abs
-          (ELoop (abs.abs_id, loop_id))
+      let add_cont (abs : abs) =
+        if AbsId.Set.mem abs.abs_id fixed_aids then abs
+        else
+          match abs.kind with
+          | Loop loop_id ->
+              let abs =
+                InterpAbs.add_abs_cont_to_abs span break_ctx abs
+                  (ELoop (abs.abs_id, loop_id))
+              in
+              InterpBorrows.destructure_abs span abs.kind ~can_end:true
+                ~destructure_shared_values:true break_ctx abs
+          | _ -> { abs with kind = Loop loop_id }
       in
-      let add_abs_conts ctx =
-        let visitor =
-          object
-            inherit [_] map_eval_ctx
-
-            method! visit_abs _ abs =
-              if AbsId.Set.mem abs.abs_id fixed_aids then abs
-              else
-                match abs.kind with
-                | Loop loop_id ->
-                    let abs = add_abs_cont_to_abs abs loop_id in
-                    InterpBorrows.destructure_abs span abs.kind ~can_end:true
-                      ~destructure_shared_values:true ctx abs
-                | _ ->
-                    (* Fresh non-loop abstraction (e.g., from a function call
-                       inside the loop body): update its kind to [Loop] *)
-                    { abs with kind = Loop loop_id }
-          end
-        in
-        visitor#visit_eval_ctx () ctx
-      in
-      let break_ctx = add_abs_conts break_ctx in
+      let break_ctx = ctx_map_abs add_cont break_ctx in
 
       let get_fresh_abs (e : env_elem) : abs option =
         match e with

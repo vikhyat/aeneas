@@ -78,7 +78,7 @@ let eval_loop_concrete (span : Meta.span) (eval_loop_body : stl_cm_fun) :
 let eval_loop_symbolic_apply_loop (config : config) (span : span)
     (loop_id : LoopId.id) (init_ctx : eval_ctx) (fp_ctx : eval_ctx)
     (fp_input_abs : AbsId.id list) (fp_input_svalues : SymbolicValueId.id list)
-    :
+    (fixed_aids : AbsId.Set.t) (fixed_dids : DummyVarId.Set.t) :
     (eval_ctx * eval_ctx * tvalue SymbolicValueId.Map.t * abs AbsId.Map.t)
     * (SymbolicAst.expr -> SymbolicAst.expr) =
   [%ltrace
@@ -98,8 +98,6 @@ let eval_loop_symbolic_apply_loop (config : config) (span : span)
   in
 
   (* Actually match *)
-  let fixed_aids = InterpJoinCore.compute_fixed_abs_ids init_ctx fp_ctx in
-  let fixed_dids = ctx_get_dummy_var_ids init_ctx in
   [%ltrace
     "about to match the fixed-point ctx and the original ctx:"
     ^ "\n- fixed_aids: "
@@ -227,38 +225,22 @@ let eval_loop_symbolic_synthesize_loop_body (config : config) (span : span)
             in
             (* Pay attention to the fact that the elements are stored in reverse order *)
             let break_abs = List.rev (List.filter_map get_fresh_abs ctx.env) in
-            let output_abs =
-              AbsId.Set.of_list
-                (List.map (fun (abs : abs) -> abs.abs_id) break_abs)
-            in
             (* We need to update the abstractions appearing in the output context,
                to mark them as outputs of the loop (and forget their current
                continuation expressions, which might refer to symbolic values
                introduced in the loop and not available outside) *)
-            let output_ctx =
-              let add_abs_cont_to_abs (abs : abs) (loop_id : loop_id) : abs =
-                InterpAbs.add_abs_cont_to_abs span ctx abs
-                  (ELoop (abs.abs_id, loop_id))
-              in
-              let add_abs_conts ctx =
-                let visitor =
-                  object
-                    inherit [_] map_eval_ctx
-
-                    method! visit_abs _ abs =
-                      if AbsId.Set.mem abs.abs_id output_abs then
-                        let abs = add_abs_cont_to_abs abs loop_id in
-                        (* Also update the kind *)
-                        match abs.kind with
-                        | Loop _ -> abs
-                        | _ -> { abs with kind = Loop loop_id }
-                      else abs
-                  end
+            let add_cont (abs : abs) =
+              if AbsId.Set.mem abs.abs_id fixed_aids then abs
+              else
+                let abs =
+                  InterpAbs.add_abs_cont_to_abs span ctx abs
+                    (ELoop (abs.abs_id, loop_id))
                 in
-                visitor#visit_eval_ctx () ctx
-              in
-              add_abs_conts ctx
+                match abs.kind with
+                | Loop _ -> abs
+                | _ -> { abs with kind = Loop loop_id }
             in
+            let output_ctx = ctx_map_abs add_cont ctx in
             let output_abs =
               List.rev (List.filter_map get_fresh_abs output_ctx.env)
             in
@@ -438,15 +420,13 @@ let eval_loop_symbolic (config : config) (span : span)
   let (_ctx_after_loop, entry_loop_ctx, input_values, input_abs), cf_before_loop
       =
     eval_loop_symbolic_apply_loop config span loop_id ctx fp_ctx
-      input_abs_ids_list fp_input_svalue_ids
+      input_abs_ids_list fp_input_svalue_ids fixed_aids fixed_dids
   in
 
   [%ltrace "matched the fixed-point context with the original context."];
 
   (* Synthesize the loop body *)
   let break_info', loop_body =
-    let fixed_aids = InterpJoinCore.compute_fixed_abs_ids ctx fp_ctx in
-    let fixed_dids = ctx_get_dummy_var_ids ctx in
     eval_loop_symbolic_synthesize_loop_body config span eval_loop_body loop_id
       fp_ctx input_abs_ids_list fp_input_svalue_ids fixed_aids fixed_dids
       break_info

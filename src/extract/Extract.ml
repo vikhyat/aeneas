@@ -1402,6 +1402,21 @@ and extract_lets (span : Meta.span) (ctx : extraction_ctx) (fmt : F.formatter)
               F.pp_print_string fmt "let";
               F.pp_print_space fmt ());
             let ctx = extract_tpat span ctx fmt ~is_let:true ~inside:false lv in
+            (* Lean elaborates a local continuation before its call sites.
+               Give both the parameter and the monadic body an expected type,
+               even when the body immediately matches on the parameter. *)
+            (match (backend (), monadic, lv.pat, re.e, lv.ty) with
+            | Lean, false, POpen (_, None), Lambda _, TArrow (arg, (TAdt (TBuiltin TResult, _) as result))
+              ->
+                F.pp_print_string fmt " :";
+                F.pp_print_space fmt ();
+                let print_ty = extract_ty span ctx fmt TypeDeclId.TreeSet.empty in
+                print_ty ~inside:(match arg with TArrow _ -> true | _ -> false) arg;
+                F.pp_print_space fmt ();
+                extract_arrow fmt ();
+                F.pp_print_space fmt ();
+                print_ty ~inside:false result
+            | _ -> ());
             F.pp_print_space fmt ();
             let eq =
               match backend () with

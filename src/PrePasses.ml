@@ -2102,21 +2102,78 @@ let fix_closure_lifetimes (crate : crate) (f : fun_decl) : fun_decl =
       | _ -> None
     with Utils.Found -> None
   in
+  (* A nullary FnOnce can return a view of its single shared capture.
+     Require a straight-line reborrow into the receiver of the returning
+     call. The callee must tie its result to that receiver alone. *)
+  let captured_result fields =
+    let tied_to_receiver fid field =
+      match FunDeclId.Map.find_opt fid crate.fun_decls with
+      | Some callee -> (
+          match callee.signature.inputs with
+          | (TRef (_, _, RShared) as receiver) :: rest -> (
+              match shared_region receiver, shared_region callee.signature.output with
+              | Some r, Some out when r = out ->
+                  ty_erase_regions receiver = ty_erase_regions field
+                  && ty_erase_regions callee.signature.output = ty_erase_regions f.signature.output
+                  && not (List.exists (ty_has_regions_in_pred_aux None
+                        (fun region -> region = RVar r)) rest)
+              | _ -> false)
+          | _ -> false)
+      | None -> false
+    in
+    match fields, f.body with
+    | [ (TRef (_, _, RShared) as field) ], StructuredBody body ->
+        let code =
+          List.filter_map (fun (s : statement) ->
+            match s.kind with
+            | StorageLive _ | StorageDead _ -> None
+            | kind -> Some kind) body.body.statements
+        in
+        (match code with
+        | Assign ({ kind = PlaceLocal tmp; _ },
+            RvRef ({ kind = PlaceProjection (
+              { kind = PlaceProjection (
+                { kind = PlaceLocal state; _ }, Field (None, index)); _ },
+              Deref); _ }, BShared, _)) :: rest
+          when LocalId.to_int state = 1 && FieldId.to_int index = 0
+               && LocalId.to_int tmp > body.locals.arg_count ->
+            let rec returns = function
+              | [ Call ({ func = FnOpRegular { kind = Fun fid; _ };
+                          args = Move { kind = PlaceLocal arg; _ } :: _; _ },
+                        { kind = PlaceLocal dest; _ }, _); Return ] ->
+                  dest = LocalId.zero && arg = tmp && tied_to_receiver fid field
+              | Assign ({ kind = PlaceLocal id; _ },
+                        RvRef ({ kind = PlaceGlobal _; _ }, BShared, _)) :: tail
+                when id <> tmp && LocalId.to_int id > body.locals.arg_count ->
+                  returns tail
+              | _ -> false
+            in
+            if returns rest then shared_region field else None
+        | _ -> None)
+    | _ -> None
+  in
   match f.signature.inputs with
   | [TAdt { id; generics; builtin = None }; args]
     when (match TypeDeclId.Map.find_opt id crate.type_decls with
       | Some { src = ClosureType _; _ } -> true
       | _ -> false) -> (
-      match shared_region args, shared_region f.signature.output with
-      | Some input, Some out when input <> out && f.generics.outlives = [] ->
+      match shared_region f.signature.output with
+      | Some out when f.generics.outlives = [] ->
           let decl = TypeDeclId.Map.find id crate.type_decls in
           let fields = Substitute.type_decl_get_instantiated_variants_fields_types
             f.item_meta.span decl generics |> List.concat_map snd in
-          if List.exists (fun ty -> ty_has_regions_in_pred_aux None (fun r -> r = RVar out) ty) fields then f else
-          let subst = { Substitute.empty_subst with
-            r_subst = (fun r -> RVar (if r = out then input else r)) } in
-          let output = Substitute.ty_substitute subst f.signature.output in
-          { f with signature = { f.signature with output } }
+          let source =
+            if Charon.TypesUtils.ty_is_unit args then captured_result fields
+            else shared_region args
+          in
+          (match source with
+          | Some input when input <> out ->
+              if List.exists (fun ty -> ty_has_regions_in_pred_aux None (fun r -> r = RVar out) ty) fields then f else
+              let subst = { Substitute.empty_subst with
+                r_subst = (fun r -> RVar (if r = out then input else r)) } in
+              let output = Substitute.ty_substitute subst f.signature.output in
+              { f with signature = { f.signature with output } }
+          | _ -> f)
       | _ -> f)
   | [] -> f
   | first_input :: _ -> (

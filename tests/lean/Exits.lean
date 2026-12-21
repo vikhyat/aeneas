@@ -89,9 +89,10 @@ def labeled (n : Std.U32) (k : Std.U32) (stop : Bool) : Result Std.U32 := do
     Source: 'tests/src/exits.rs', lines 21:0-33:1
     Visibility: public -/
 def forward (x : Bool) (y : Bool) : Result Std.U32 := do
-  let join := fun n => if y
-                       then n + 3#u32
-                       else ok n
+  let join : Std.U32 → Result Std.U32 :=
+    fun n => if y
+             then n + 3#u32
+             else ok n
   if x
   then if y
        then ok 7#u32

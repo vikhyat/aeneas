@@ -493,6 +493,9 @@ let loops_to_recursive_functions = ref false
       micro-passes *)
 let parallel = ref true
 
+(** Keep snapshots for variable name suggestions in the pure translation. *)
+let name_snapshots = ref true
+
 (** Display a progress bar *)
 let progress_bar = ref true
 

@@ -183,4 +183,5 @@ let save_snapshot (ctx : Contexts.eval_ctx) : expr -> expr =
      called, rather than the moment when the expression is reconstructed
      (which happens at the end of the symbolic execution) *)
   let mid = ctx.fresh_meta_id () in
-  fun e -> Meta (Snapshot (mid, ctx), e)
+  if !Config.name_snapshots then fun e -> Meta (Snapshot (mid, ctx), e)
+  else fun e -> e

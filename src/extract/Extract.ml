@@ -1010,6 +1010,11 @@ and extract_function_call (span : Meta.span) (ctx : extraction_ctx)
       | _ ->
           let fun_name = ctx_get_function span fun_id ctx in
           F.pp_print_string fmt fun_name;
+          if backend () = Lean && fun_name = "core.array.from_fn" then (
+            match opt_destruct_result span out_ty with
+            | Some result when List.length (try_destruct_tuple span result) = 2 ->
+                F.pp_print_string fmt "_state"
+            | _ -> ());
           (* Generic iterator methods instantiated at mutable references
              have additional return continuations absent from their trait. *)
           if backend () = Lean && List.mem fun_name
@@ -3453,10 +3458,31 @@ let extract_trait_impl_method_items_aux (ctx : extraction_ctx)
     (* Extract the function call *)
     F.pp_print_space fmt ();
     let fun_name = ctx_get_local_function span method_decl_id None ctx in
-    F.pp_print_string fmt fun_name;
-    extract_generic_args span ctx fmt TypeDeclId.TreeSet.empty
-      ~explicit:(Some trans.f.signature.explicit_info)
-      fn.binder_value.fun_generics
+    let emit () =
+      F.pp_print_string fmt fun_name;
+      extract_generic_args span ctx fmt TypeDeclId.TreeSet.empty
+        ~explicit:(Some trans.f.signature.explicit_info)
+        fn.binder_value.fun_generics
+    in
+    (* A closure with a mutable capture also returns the capture's
+       backward result. The consuming trait exposes just the value;
+       a repeated call must thread the updated closure to the next call. *)
+    match backend (), ctx_get_trait_decl span trait_decl_id ctx,
+          impl.impl_trait.decl_generics.types,
+          opt_dest_result_ty trans.f.signature.output with
+    | Lean, "core.ops.function.FnOnce", [self; arg; result], Some out
+      when trans.f.signature.inputs = [self; arg]
+           && out = mk_simpl_tuple_ty [result; self] ->
+        F.pp_print_string fmt "fun f x => do let (y, _) ← ";
+        emit ();
+        F.pp_print_string fmt " f x; ok y"
+    | Lean, "core.ops.function.FnMut", [self; arg; result], Some out
+      when trans.f.signature.inputs = [self; arg]
+           && out = mk_simpl_tuple_ty [result; self; mk_arrow self self] ->
+        F.pp_print_string fmt "fun f x => do let (y, f', back) ← ";
+        emit ();
+        F.pp_print_string fmt " f x; ok (y, back f')"
+    | _ -> emit ()
   in
 
   extract_trait_impl_item ctx fmt fun_name ty

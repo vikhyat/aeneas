@@ -125,6 +125,64 @@ let lower_outer_exits (body : expr_body) =
       end in
       (sink#visit_block 0 loop, rest)
   in
+  (* A branch that cannot reach this loop's back edge is a continuation,
+     even if the structured input nests a later loop inside it. Rebuild
+     its forward labels and cleanup suffixes outside the fixed point. *)
+  let split_exit (st : statement) (loop : block) =
+    let tail = ref None in
+    let rec trim = function
+      | [] -> []
+      | ({ kind = (Break _ | Continue _ | Return); _ } as s) :: _ -> [s]
+      | s :: ss -> s :: trim ss
+    in
+    let has_loop_or_return body =
+      let scan = object
+        inherit [_] iter_statement as super
+        method! visit_Return () = raise Utils.Found
+        method! visit_Loop () b =
+          if is_forward_label b then super#visit_Loop () b else raise Utils.Found
+      end in
+      try scan#visit_block () body; false with Utils.Found -> true
+    in
+    let rec walk depth wrap (b : block) =
+      let rec visit = function
+        | [] -> []
+        | s :: ss when Option.is_some !tail -> s :: ss
+        | (s :: ss as all) ->
+            let candidate = wrap (trim all) in
+            if is_forward_label candidate && has_loop_or_return candidate then (
+              let p = fresh st.span in
+              tail := Some (p, candidate);
+              [set s.span p true; stmt s.span (Break depth)])
+            else
+              let s = match s.kind with
+                | Switch (data, branches) ->
+                    let cont xs = wrap (trim (xs @ ss)) in
+                    { s with kind = Switch (data, List.map (walk depth cont) branches) }
+                | Loop child when is_forward_label child ->
+                    let cont xs =
+                      wrap ({ s with kind = Loop { child with statements = xs } } :: trim ss)
+                    in
+                    { s with kind = Loop (walk (depth + 1) cont child) }
+                | _ -> s
+              in
+              s :: visit ss
+      in
+      { b with statements = visit b.statements }
+    in
+    let loop = walk 0 (fun statements -> {loop with statements}) loop in
+    match !tail with
+    | None -> lower st loop
+    | Some (p, continuation) ->
+        let block statements = { span = st.span; block_id = BlockId.zero; statements } in
+        let data =
+          { scrutinee = SwitchValue (Move p);
+            branches = [flag true, BranchId.zero; flag false, BranchId.of_int 1];
+            fallback = None }
+        in
+        set st.span p false :: lower st loop @
+          [stmt st.span (Switch (data, [block [stmt st.span (Loop continuation)]; block []]))]
+  in
   let visitor =
     object (self)
       inherit [_] map_statement_base
@@ -136,7 +194,7 @@ let lower_outer_exits (body : expr_body) =
               match st.kind with
               | Loop loop when not (is_forward_label loop) ->
                   let loop, rest = sink_tail loop rest in
-                  lower st loop @ update rest
+                  split_exit st loop @ update rest
               | _ -> st :: update rest
         in
         { b with statements = update b.statements }

@@ -187,6 +187,8 @@ let () =
          2 with '-mark-ids s1,s2', or '-mark-ids s@1, s@2. The supported \
          prefixes are: 's' (symbolic value id), 'b' (borrow id), 'a' \
          (abstraction id), 'r' (region id), 'f' (pure free variable id)." );
+      ("-no-name-snapshots", Arg.Clear name_snapshots,
+       " Skip per-statement variable naming snapshots to reduce memory usage");
       ("-sequential", Arg.Clear parallel, " Execute sequentially");
       ( "-no-progress-bar",
         Arg.Clear progress_bar,

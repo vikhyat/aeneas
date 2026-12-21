@@ -148,7 +148,8 @@ let compute_loop_entry_fixed_point (config : config) (span : Meta.span)
   in
   let max_num_iter = Config.loop_fixed_point_max_num_iters in
   (* Keep a trace of the subsequent contexts we computed *)
-  let joined_ctxs = ref [ ctx ] in
+  let tracing = Easy_logging.Logging.Trace >= log#effective_level in
+  let joined_ctxs = ref (if tracing then [ ctx ] else []) in
   let rec compute_fixed_point (ctx : eval_ctx) (i0 : int) (i : int) : eval_ctx =
     if i = 0 then (
       [%ltrace
@@ -218,7 +219,7 @@ let compute_loop_entry_fixed_point (config : config) (span : Meta.span)
       (* Check if we reached a fixed point: if not, iterate *)
       if equiv_ctxs i ctx ctx1 then ctx1
       else (
-        joined_ctxs := ctx1 :: !joined_ctxs;
+        if tracing then joined_ctxs := ctx1 :: !joined_ctxs;
         compute_fixed_point ctx1 i0 (i - 1))
   in
   let fp = compute_fixed_point ctx max_num_iter max_num_iter in

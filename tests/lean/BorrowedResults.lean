@@ -344,4 +344,111 @@ def sizes (values : Slice Str) : Result Std.Usize := do
 def starts (x : Str) : Result Bool := do
   core.str.Str.starts_with Char.Insts.CoreStrPatternPattern x 'a'
 
+/-- [borrowed_results::alternating::{closure}]
+    Source: 'tests/src/borrowed_results.rs', lines 42:25-45:5 -/
+@[reducible]
+def alternating.closure := Bool
+
+/-- [borrowed_results::alternating::{impl core::ops::function::FnMut<(usize,), bool> for borrowed_results::alternating::{closure}<'_0>}::call_mut]:
+    Source: 'tests/src/borrowed_results.rs', lines 42:25-45:5 -/
+def alternating.closure.Insts.CoreOpsFunctionFnMutTupleUsizeBool.call_mut
+  (c : alternating.closure) (tupled_args : Std.Usize) :
+  Result (Bool × alternating.closure × (alternating.closure →
+    alternating.closure))
+  := do
+  let back := fun c1 => c1
+  ok (¬ c, ¬ c, back)
+
+/-- [borrowed_results::alternating::{impl core::ops::function::FnOnce<(usize,), bool> for borrowed_results::alternating::{closure}<'_0>}::call_once]:
+    Source: 'tests/src/borrowed_results.rs', lines 42:25-45:5 -/
+def alternating.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBool.call_once
+  (c : alternating.closure) (i : Std.Usize) :
+  Result (Bool × alternating.closure)
+  := do
+  let (b, c1, call_mut_back) ←
+    alternating.closure.Insts.CoreOpsFunctionFnMutTupleUsizeBool.call_mut c i
+  ok (b, call_mut_back c1)
+
+/-- Trait implementation: [borrowed_results::alternating::{impl core::ops::function::FnOnce<(usize,), bool> for borrowed_results::alternating::{closure}<'_0>}]
+    Source: 'tests/src/borrowed_results.rs', lines 42:25-45:5 -/
+@[reducible]
+def alternating.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBool :
+  core.ops.function.FnOnce alternating.closure Std.Usize Bool := {
+  call_once :=
+    fun f x => do let (y, _) ← alternating.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBool.call_once f x; ok y
+}
+
+/-- Trait implementation: [borrowed_results::alternating::{impl core::ops::function::FnMut<(usize,), bool> for borrowed_results::alternating::{closure}<'_0>}]
+    Source: 'tests/src/borrowed_results.rs', lines 42:25-45:5 -/
+@[reducible]
+def alternating.closure.Insts.CoreOpsFunctionFnMutTupleUsizeBool :
+  core.ops.function.FnMut alternating.closure Std.Usize Bool := {
+  FnOnceInst := alternating.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeBool
+  call_mut :=
+    fun f x => do let (y, f', back) ← alternating.closure.Insts.CoreOpsFunctionFnMutTupleUsizeBool.call_mut f x; ok (y, back f')
+}
+
+/-- [borrowed_results::alternating]:
+    Source: 'tests/src/borrowed_results.rs', lines 41:0-46:1
+    Visibility: public -/
+def alternating (bit : Bool) : Result (Array Bool 3#usize) := do
+  let (a, _) ←
+    core.array.from_fn_state 3#usize
+      alternating.closure.Insts.CoreOpsFunctionFnMutTupleUsizeBool bit
+  ok a
+
+/-- [borrowed_results::sequential]: loop body 0:
+    Source: 'tests/src/borrowed_results.rs', lines 49:4-59:1
+    Visibility: public -/
+@[rust_loop_body]
+def sequential_loop0.body
+  (stop : Bool) (a : Std.U32) :
+  Result (ControlFlow Std.U32 (Std.U32 × Bool))
+  := do
+  if a != 0#u32
+  then if stop
+       then ok (done (a, true))
+       else let a1 ← a - 1#u32
+            ok (cont a1)
+  else ok (done (a, false))
+
+/-- [borrowed_results::sequential]: loop 0:
+    Source: 'tests/src/borrowed_results.rs', lines 49:4-59:1
+    Visibility: public -/
+@[rust_loop]
+def sequential_loop0
+  (a : Std.U32) (stop : Bool) : Result (Std.U32 × Bool) := do
+  loop
+    (fun a1 => sequential_loop0.body stop a1)
+    a
+
+/-- [borrowed_results::sequential]: loop body 1:
+    Source: 'tests/src/borrowed_results.rs', lines 55:4-57:5
+    Visibility: public -/
+@[rust_loop_body]
+def sequential_loop1.body
+  (b : Std.U32) : Result (ControlFlow Std.U32 Std.U32) := do
+  if b != 0#u32
+  then let b1 ← b - 1#u32
+       ok (cont b1)
+  else ok (done b)
+
+/-- [borrowed_results::sequential]: loop 1:
+    Source: 'tests/src/borrowed_results.rs', lines 55:4-57:5
+    Visibility: public -/
+@[rust_loop]
+def sequential_loop1 (b : Std.U32) : Result Std.U32 := do
+  loop
+    (fun b1 => sequential_loop1.body b1)
+    b
+
+/-- [borrowed_results::sequential]:
+    Source: 'tests/src/borrowed_results.rs', lines 48:0-59:1
+    Visibility: public -/
+def sequential (a : Std.U32) (b : Std.U32) (stop : Bool) : Result Std.U32 := do
+  let (a1, b1) ← sequential_loop0 a stop
+  if b1
+  then ok a1
+  else sequential_loop1 b
+
 end borrowed_results

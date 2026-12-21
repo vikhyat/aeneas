@@ -811,11 +811,18 @@ and eval_statement_raw (config : config) (st : statement) : stl_cm_fun =
         (ctx, result)
       in
       let results = List.map leave results in
-      if config.mode = SymbolicMode && List.for_all (fun (_, r) -> r = Unit) results
-      then
-        (try eval_switch_with_join config st.span cf ctx results
-         with Errors.RFailure -> (results, cf))
-      else (results, cf)
+      (* A forward label can have a common destination other than
+         fallthrough. Join the values before forwarding that exit once. *)
+      (match results with
+      | (_, ((Unit | Break _ | Continue _) as dest)) :: _ :: _
+        when config.mode = SymbolicMode &&
+             List.for_all (fun (_, r) -> r = dest) results ->
+          (try
+             let joined, cf = eval_switch_with_join config st.span cf ctx
+               (List.map (fun (c, _) -> (c, Unit)) results) in
+             (List.map (fun (c, _) -> (c, dest)) joined, cf)
+           with Errors.RFailure -> (results, cf))
+      | _ -> (results, cf))
   | Loop loop_body ->
       let eval_loop_body = eval_block config loop_body in
       InterpLoops.eval_loop config st.span eval_loop_body ctx

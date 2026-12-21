@@ -37,3 +37,23 @@ pub fn sizes(values: &[&str]) -> usize {
 pub fn starts(x: &str) -> bool {
     x.starts_with('a')
 }
+
+pub fn alternating(mut bit: bool) -> [bool; 3] {
+    core::array::from_fn(|_| {
+        bit = !bit;
+        bit
+    })
+}
+
+pub fn sequential(mut a: u32, mut b: u32, stop: bool) -> u32 {
+    while a != 0 {
+        if stop {
+            return a;
+        }
+        a -= 1;
+    }
+    while b != 0 {
+        b -= 1;
+    }
+    b
+}

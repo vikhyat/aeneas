@@ -15,13 +15,24 @@ namespace Aeneas.Std
 
 open Result WP
 
+@[expose] def core.array.from_fn.run {T F : Type u} (N : Usize)
+    (inst : core.ops.function.FnMut F Usize T) (f : F) : Result (Vector T N.val × F) :=
+  StateT.run (Vector.ofFnM (m := StateT F Result) (n := N.val) fun i g =>
+    inst.call_mut g (UScalar.ofNatCore i.val (by scalar_tac))) f
+
+/-- Preserve the callback state when a captured borrow is returned to its owner. -/
+@[expose]
+def core.array.from_fn_state {T F : Type u} (N : Usize) (inst : core.ops.function.FnMut F Usize T)
+    (f : F) : Result (Array T N × F) := do
+  let (v, state) ← core.array.from_fn.run N inst f
+  ok (Array.from v.toList (by simp), state)
+
 /-- Rust fills the array with a `while` loop which calls the closure on the indices `0, 1, …, N - 1`
     and pushes each result into a buffer (`try_from_fn_erased`). -/
 @[expose, rust_fun "core::array::from_fn"]
 def core.array.from_fn {T F : Type u} (N : Usize) (inst : core.ops.function.FnMut F Usize T)
     (f : F) : Result (Array T N) := do
-  let (v, _) ← StateT.run (Vector.ofFnM (m := StateT F Result) (n := N.val) fun i g =>
-    inst.call_mut g (UScalar.ofNatCore i.val (by scalar_tac))) f
+  let (v, _) ← core.array.from_fn.run N inst f
   ok (Array.from v.toList (by simp))
 
 /-- Specification of `Vector.ofFnM` in the state monad, for an invariant `inv` on the state. -/
@@ -47,6 +58,21 @@ private theorem core.array.from_fn.ofFnM_spec {T F : Type u} {n : Nat}
     · obtain rfl : j = n := by agrind
       exact hv
 
+/-- The final capture satisfies the invariant after exactly N calls. -/
+theorem core.array.from_fn_state.spec {T F : Type u} (N : Usize)
+    (inst : core.ops.function.FnMut F Usize T) (f : F) (inv : Nat → F → Prop)
+    (post : Nat → T → Prop) (hinv : inv 0 f)
+    (h : ∀ (i : Usize) (g : F), i.val < N.val → inv i.val g →
+      inst.call_mut g i ⦃ (v : T) (g' : F) => post i.val v ∧ inv (i.val + 1) g' ⦄) :
+    core.array.from_fn_state N inst f ⦃ (a, g) =>
+      (∀ j (hj : j < a.val.length), post j a.val[j]) ∧ inv N.val g ⦄ := by
+  simp only [core.array.from_fn_state, core.array.from_fn.run, bind_tc_eq]
+  apply spec_bind (core.array.from_fn.ofFnM_spec _ inv (fun i g hg => by
+    have hi : i.val < 2 ^ UScalarTy.Usize.numBits := by scalar_tac
+    simpa [StateT.run] using h (UScalar.ofNatCore i.val hi) g (by simp) (by simpa using hg)) f hinv)
+  rintro ⟨v, g'⟩ ⟨hv, hg⟩
+  simpa using And.intro hv hg
+
 /-- Spec theorem for `core::array::from_fn`, for a closure with state: if every call `cb(i)`
     (for `i < N`), starting from a state satisfying `inv i`, returns a value satisfying `post i` and
     a state satisfying `inv (i + 1)`, then the `i`-th element of the array satisfies `post i`. -/
@@ -57,7 +83,7 @@ theorem core.array.from_fn.spec {T F : Type u} (N : Usize)
       inst.call_mut g i ⦃ (v : T) (g' : F) => post i.val v ∧ inv (i.val + 1) g' ⦄) :
     core.array.from_fn N inst f ⦃ (a : Array T N) =>
       ∀ j (hj : j < a.val.length), post j a.val[j] ⦄ := by
-  simp only [core.array.from_fn, bind_tc_eq]
+  simp only [core.array.from_fn, core.array.from_fn.run, bind_tc_eq]
   apply spec_bind (core.array.from_fn.ofFnM_spec _ inv (fun i g hg => by
     have hi : i.val < 2 ^ UScalarTy.Usize.numBits := by scalar_tac
     simpa [StateT.run] using h (UScalar.ofNatCore i.val hi) g (by simp) (by simpa using hg)) f hinv)

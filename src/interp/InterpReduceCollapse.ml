@@ -214,9 +214,10 @@ let eliminate_shared_borrow_markers (span : Meta.span)
                   | PLeft -> PRight
                   | PRight -> PLeft
                 in
-                let _, ty, _ = ty_get_ref av.ty in
+                (* A projection can cover a whole aggregate. Its type is
+                   reconstructed from the projection when replayed. *)
                 shared_borrows :=
-                  (aid, i + !offset, pm', Proj (regions, proj), ty)
+                  (aid, i + !offset, pm', Proj (regions, proj), av.ty)
                   :: !shared_borrows;
                 offset := !offset + 1;
                 PNone)
@@ -232,11 +233,12 @@ let eliminate_shared_borrow_markers (span : Meta.span)
         object
           inherit [_] map_eval_ctx
 
-          method! visit_abs regions abs =
+          method! visit_abs _ abs =
             {
               abs with
               avalues =
-                List.mapi (update_avalue regions (ref 0) abs.abs_id) abs.avalues;
+                List.mapi (update_avalue abs.regions.owned (ref 0) abs.abs_id)
+                  abs.avalues;
             }
         end
       in
@@ -1436,7 +1438,7 @@ let add_shared_borrows (span : Meta.span)
               }
           | Proj (regions', proj) ->
               [%sanity_check] span
-                (let proj = normalize_symbolic_proj abs.regions.owned proj in
+                (let proj = normalize_symbolic_proj regions' proj in
                  NormSymbProj.Set.mem proj loan_projs);
               (* Substitute the regions with the one we picked *)
               let proj_ty =
@@ -1453,7 +1455,11 @@ let add_shared_borrows (span : Meta.span)
                 in
                 visitor#visit_ty () proj.proj_ty
               in
-              let proj = { proj with proj_ty } in
+              let replayed = { proj with proj_ty } in
+              [%sanity_check] span
+                (normalize_symbolic_proj abs.regions.owned replayed
+                 = normalize_symbolic_proj regions' proj);
+              let proj = replayed in
               let value = ASymbolic (pm, AProjBorrows { proj; loans = [] }) in
               let ty = proj.proj_ty in
               { value; ty }
@@ -1565,7 +1571,7 @@ let collapse_ctx_following_sequence (span : Meta.span)
   let shared_borrows_seq =
     List.map
       (fun (abs_id, i, pm, bid, ty) ->
-        (AbsId.Map.find abs_id !nabs_map, i, pm, bid, ty))
+        (get_id abs_id, i, pm, bid, ty))
       shared_borrows_seq
   in
   let ctx = add_shared_borrows span shared_borrows_seq ctx in

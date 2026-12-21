@@ -120,15 +120,23 @@ let compute_abs_borrows_loans_maps (span : Meta.span) (explore : abs -> bool)
     RAbsUniqueBorrow.register_mapping
       (binding_to_string abs_id_to_string uborrow_to_string)
       false abs_to_borrows abs.abs_id (pm, bid, sid);
-    RAbsBorrow.register_mapping
-      (binding_to_string abs_id_to_string borrow_to_string)
-      false abs_to_non_unique_borrows abs.abs_id (pm, bid);
     RUniqueBorrowAbs.register_mapping
       (binding_to_string uborrow_to_string abs_id_to_string)
       true borrow_to_abs (pm, bid, sid) abs.abs_id;
-    RBorrowAbs.register_mapping
-      (binding_to_string borrow_to_string abs_id_to_string)
-      false non_unique_borrow_to_abs (pm, bid) abs.abs_id
+    (* Distinct shared aliases of the same loan have separate entries
+       above, but only one dependency edge per group in the coarse index. *)
+    let known =
+      Option.is_some sid &&
+      MarkedBorrowId.Set.mem (pm, bid)
+        (AbsId.Map.find abs.abs_id !abs_to_non_unique_borrows)
+    in
+    if not known then (
+      RAbsBorrow.register_mapping
+        (binding_to_string abs_id_to_string borrow_to_string)
+        false abs_to_non_unique_borrows abs.abs_id (pm, bid);
+      RBorrowAbs.register_mapping
+        (binding_to_string borrow_to_string abs_id_to_string)
+        false non_unique_borrow_to_abs (pm, bid) abs.abs_id)
   in
 
   let register_loan_id (abs : abs) pm bid =
@@ -140,6 +148,12 @@ let compute_abs_borrows_loans_maps (span : Meta.span) (explore : abs -> bool)
       true loan_to_abs (pm, bid) abs.abs_id
   in
   let register_borrow_proj abs pm (proj : symbolic_proj) =
+    (* A join can project the same shared value into different groups.
+       Only a writable projection needs a unique owner. *)
+    let writable =
+      ty_has_mut_borrow_for_region_in_set ctx.type_ctx.type_infos
+        abs.regions.owned proj.proj_ty
+    in
     let norm_proj_ty = normalize_proj_ty abs.regions.owned proj.proj_ty in
     let proj : marked_norm_symb_proj =
       { pm; sv_id = proj.sv_id; norm_proj_ty }
@@ -147,11 +161,9 @@ let compute_abs_borrows_loans_maps (span : Meta.span) (explore : abs -> bool)
     RAbsSymbProj.register_mapping
       (binding_to_string abs_id_to_string borrow_proj_to_string)
       false abs_to_borrow_projs abs.abs_id proj;
-    (* This mapping is *actually* injective because we refresh symbolic values
-       with borrows when copying them. See [InterpExpressions.copy_value]. *)
     RSymbProjAbs.register_mapping
       (binding_to_string borrow_proj_to_string abs_id_to_string)
-      true borrow_proj_to_abs proj abs.abs_id
+      writable borrow_proj_to_abs proj abs.abs_id
   in
   let register_loan_proj abs pm (proj : symbolic_proj) =
     let norm_proj_ty = normalize_proj_ty abs.regions.owned proj.proj_ty in
@@ -550,6 +562,12 @@ module MakeMatcher (M : PrimMatcher) : Matcher = struct
         (* TODO: maybe we should enforce that the ids are always exactly the same -
            without matching *)
         match (lc0, lc1) with
+        | AEndedMutLoan a, AEndedMutLoan b when a.given_back_meta = b.given_back_meta ->
+            (* A finished write-back still has two projections. Match both
+               while keeping the concrete provenance identical. *)
+            let child = match_arec a.child b.child in
+            let given_back = match_arec a.given_back b.given_back in
+            { value = ALoan (AEndedMutLoan { a with child; given_back }); ty }
         | AEndedSharedLoan (sv0, av0), AEndedSharedLoan (sv1, av1) ->
             let sv = match_rec sv0 sv1 in
             let child = match_arec av0 av1 in
@@ -1643,7 +1661,7 @@ module MakeJoinMatcher (S : MatchJoinState) : PrimMatcher = struct
       (other : tvalue) : tvalue =
     (* The ignored child of a fresh abstraction needs a regionful type.
        End the one-sided loan and retry with its returned value instead. *)
-    if ty_has_erased_regions ty then
+    if ty_has_erased_regions ty || tvalue_has_bottom (if loan_is_left then ctx1 else ctx0) other then
       raise (ValueMatchFailure (if loan_is_left then LoanInLeft lid else LoanInRight lid));
     (* Sanity checks *)
     [%cassert_recover] S.recover span

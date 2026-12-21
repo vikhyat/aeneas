@@ -1484,7 +1484,16 @@ let match_ctx_with_target (config : config) (span : Meta.span)
 
   (* Project the context to only preserve the right part, which corresponds to the
      target *)
-  let joined_ctx = project_context span fixed_aids PRight joined_ctx in
+  (* A shared projection can be the only value in its group. Keep its
+     destination until the matching borrow has been installed on the right. *)
+  let pending_borrows =
+    List.fold_left
+      (fun ids (aid, _, _, _, _) -> AbsId.Set.add aid ids)
+      AbsId.Set.empty add_borrows_seq
+  in
+  let joined_ctx =
+    project_context ~pending_borrows span fixed_aids PRight joined_ctx
+  in
   let joined_symbolic_to_tgt_value =
     SymbolicValueId.Map.map (fun (_, x) -> x) join_info.symbolic_to_value
   in

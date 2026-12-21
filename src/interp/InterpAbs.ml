@@ -2526,6 +2526,13 @@ let reorder_loans_borrows_in_fresh_abs (span : Meta.span) (allow_markers : bool)
         'a. ('a -> 'a -> int) -> 'a * tavalue -> 'a * tavalue -> int =
      fun compare_id x y ->
       let fst = compare_id (fst x) (fst y) in
+      let fst =
+        if fst <> 0 then fst
+        else match (snd x).value, (snd y).value with
+        | ABorrow (ASharedBorrow (_, _, a)), ABorrow (ASharedBorrow (_, _, b)) ->
+            compare_shared_borrow_id a b
+        | _ -> fst
+      in
       [%cassert] span (fst <> 0)
         ("Unexpected: can't compare: '"
         ^ tavalue_to_string ctx (snd x)
@@ -2653,7 +2660,7 @@ type proj_ctx = {
   inside_output : bool;  (** Are we inside an abstraction output expression? *)
 }
 
-let project_context (span : Meta.span) (fixed_aids : AbsId.Set.t)
+let project_context ~pending_borrows (span : Meta.span) (fixed_aids : AbsId.Set.t)
     (pm : proj_marker) (ctx : eval_ctx) : eval_ctx =
   [%cassert] span (pm = PLeft || pm = PRight) "Invalid input";
   let project_left = pm = PLeft in
@@ -2825,7 +2832,9 @@ let project_context (span : Meta.span) (fixed_aids : AbsId.Set.t)
         else
           let keep_value (e : tavalue) : bool = not (is_aignored e.value) in
           let avalues = List.filter keep_value abs.avalues in
-          if avalues = [] then None else Some (EAbs { abs with avalues })
+          if avalues = [] && not (AbsId.Set.mem abs.abs_id pending_borrows)
+          then None
+          else Some (EAbs { abs with avalues })
     | EBinding _ | EFrame -> Some e
   in
   let env = List.filter_map update_binding ctx.env in

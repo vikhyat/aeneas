@@ -43,12 +43,33 @@ let mk_aignored (span : Meta.span) (ty : ty) (v : tvalue option) : tavalue =
   [%sanity_check] span (ty_is_rty ty);
   { value = AIgnored v; ty }
 
+(** Check if a value contains a *concrete* borrow (i.e., a [Borrow] value - we
+    don't check if there are borrows hidden in symbolic values). *)
+let concrete_borrows_in_value (v : tvalue) : bool =
+  let obj =
+    object
+      inherit [_] iter_tvalue
+      method! visit_borrow_content _env _ = raise Found
+    end
+  in
+  (* We use exceptions *)
+  try
+    obj#visit_tvalue () v;
+    false
+  with Found -> true
+
+(* Pure translation only consults the saved environment to resolve concrete
+   borrows. ID substitutions preserve concrete borrows in the saved value. *)
+let saved_value env v =
+  if concrete_borrows_in_value v then (env, v) else ([], v)
+
 let mk_eignored (ev : (env * tvalue) option) ty : tevalue =
   { value = EIgnored ev; ty }
 
 let mk_epat_ignored (ty : ty) : tepat = { pat = PIgnored; ty }
 
 let mk_evalue (env : env) (ty : ty) (v : tvalue) : tevalue =
+  let env, v = saved_value env v in
   { value = EValue (env, v); ty }
 
 let value_as_symbolic (span : Meta.span) (v : value) : symbolic_value =
@@ -175,21 +196,6 @@ let proj_markers_intersect (pm0 : proj_marker) (pm1 : proj_marker) : bool =
 let symbolic_proj_to_esymbolic_proj (p : symbolic_proj) : esymbolic_proj =
   let { sv_id; proj_ty } : symbolic_proj = p in
   { sv_id; proj_ty }
-
-(** Check if a value contains a *concrete* borrow (i.e., a [Borrow] value - we
-    don't check if there are borrows hidden in symbolic values). *)
-let concrete_borrows_in_value (v : tvalue) : bool =
-  let obj =
-    object
-      inherit [_] iter_tvalue
-      method! visit_borrow_content _env _ = raise Found
-    end
-  in
-  (* We use exceptions *)
-  try
-    obj#visit_tvalue () v;
-    false
-  with Found -> true
 
 (** Check if a value contains reserved mutable borrows (which are necessarily
     *concrete*: a symbolic value can't "hide" reserved borrows). *)

@@ -278,7 +278,7 @@ let mk_aproj_loans_value_from_symbolic_value
       ty = svalue.sv_ty;
     }
 
-let mk_eproj_loans_value_from_symbolic_value env
+let mk_eproj_loans_value_from_symbolic_value
     (type_infos : TypesAnalysis.type_infos) (proj_regions : region_set)
     (svalue : symbolic_value) (proj_ty : ty) : tevalue =
   if ty_has_mut_borrow_for_region_in_set type_infos proj_regions proj_ty then
@@ -296,7 +296,7 @@ let mk_eproj_loans_value_from_symbolic_value env
     av
   else
     {
-      value = EIgnored (Some (env, mk_tvalue_from_symbolic_value svalue));
+      value = EIgnored (Some ([], mk_tvalue_from_symbolic_value svalue));
       ty = svalue.sv_ty;
     }
 

@@ -1210,7 +1210,7 @@ and eval_switch_with_join (config : config) (span : Meta.span)
       let output_abs = reorder_output_abs output_abs output_abs_ids in
 
       (* Generate the let expression *)
-      cf (SA.Join (ctx, output_values, output_abs))
+      cf (SA.Join (S.expression_context ctx, output_values, output_abs))
     in
     let resl = List.map match_ctx ctxl in
 
@@ -1490,7 +1490,7 @@ and eval_function_call_symbolic_from_inst_sig (config : config)
       in
       let output = mk_simpl_etuple ~borrow_proj:true outputs in
       let input =
-        mk_eproj_loans_value_from_symbolic_value ctx.env ctx.type_ctx.type_infos
+        mk_eproj_loans_value_from_symbolic_value ctx.type_ctx.type_infos
           abs.regions.owned ret_spc ret_sv_ty
       in
       let input = EApp (EFunCall abs.abs_id, [ [ input ] ]) in

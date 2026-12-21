@@ -27,11 +27,15 @@ val compute_loop_entry_fixed_point :
   eval_ctx ->
   eval_ctx * ids_sets
 
+type loop_body_checkpoint =
+  (eval_ctx * statement_eval_res) list
+  * (SymbolicAst.expr list -> SymbolicAst.expr)
+
 type break_ctx =
   | NoBreak  (** The loop doesn't contain any break *)
-  | Single
-      (** There is a single break statement, so we don't join the break contexts
-      *)
+  | Single of loop_body_checkpoint option
+      (** No join. Keep the evaluated body for synthesis only if analysis
+          started from the unchanged fixed point. *)
   | Multiple of (eval_ctx * abs list)  (** We joined multiple break contexts *)
 
 val compute_loop_break_context :

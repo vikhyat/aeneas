@@ -223,11 +223,15 @@ let compute_loop_entry_fixed_point (config : config) (span : Meta.span)
   (* Return *)
   (fp, !fixed_ids)
 
+type loop_body_checkpoint =
+  (eval_ctx * statement_eval_res) list
+  * (SymbolicAst.expr list -> SymbolicAst.expr)
+
 type break_ctx =
   | NoBreak  (** The loop doesn't contain any break *)
-  | Single
-      (** There is a single break statement, so we don't join the break contexts
-      *)
+  | Single of loop_body_checkpoint option
+      (** No join. Keep the evaluated body for synthesis only if analysis
+          started from the unchanged fixed point. *)
   | Multiple of (eval_ctx * abs list)  (** We joined multiple break contexts *)
 
 let compute_loop_break_context (config : config) (span : Meta.span)
@@ -239,19 +243,22 @@ let compute_loop_break_context (config : config) (span : Meta.span)
 
   (* Update the fixed-point context to remove the continuation expressions from
      the abstractions introduced by the fixed-point *)
-  let fp_ctx =
-    let update (e : env_elem) : env_elem =
-      match (e : env_elem) with
-      | EAbs abs -> (
-          match abs.kind with
-          | Loop loop_id' ->
-              if loop_id' = loop_id then
-                EAbs { abs with cont = None; kind = Loop loop_id }
-              else e
-          | _ -> e)
-      | EBinding _ | EFrame -> e
-    in
-    { fp_ctx with env = List.map update fp_ctx.env }
+  let strip_cont (abs : abs) =
+    match abs.kind with
+    | Loop id -> id = loop_id && Option.is_some abs.cont
+    | _ -> false
+  in
+  let needs_strip =
+    List.exists
+      (function EAbs abs -> strip_cont abs | EBinding _ | EFrame -> false)
+      fp_ctx.env
+  in
+  let analysis_ctx =
+    if needs_strip then
+      ctx_map_abs
+        (fun abs -> if strip_cont abs then { abs with cont = None } else abs)
+        fp_ctx
+    else fp_ctx
   in
 
   (* Within one evaluation, break paths may fork after creating a loan and thus
@@ -263,7 +270,7 @@ let compute_loop_break_context (config : config) (span : Meta.span)
      then introduces all the necessary abstractions. *)
   let eval_break_ctxs () =
     (* Evaluate the loop body to register the different contexts at a break. *)
-    let ctx_resl, _ = eval_loop_body fp_ctx in
+    let ((ctx_resl, _) as body) = eval_loop_body analysis_ctx in
     let keep_break_ctx (ctx, res) : eval_ctx option =
       [%ltrace "register_break_ctx"];
       match res with
@@ -276,9 +283,19 @@ let compute_loop_break_context (config : config) (span : Meta.span)
           [%cassert] span (i = 0) "Breaks to outer loops not supported yet";
           Some ctx
     in
-    List.filter_map keep_break_ctx ctx_resl
+    let breaks = List.filter_map keep_break_ctx ctx_resl in
+    (* A single break contributes no IDs to a join. Its original evaluation,
+       including the continuation for all paths, can be consumed once during
+       synthesis. Never reuse a body after stripping loop continuations or
+       across a join that needs independently fresh IDs. *)
+    let checkpoint =
+      match breaks with
+      | [ _ ] when not needs_strip -> Some body
+      | _ -> None
+    in
+    (breaks, checkpoint)
   in
-  let break_ctxs = eval_break_ctxs () in
+  let break_ctxs, checkpoint = eval_break_ctxs () in
 
   [%ltrace
     "about to join the contexts at the breaks:\n"
@@ -295,13 +312,11 @@ let compute_loop_break_context (config : config) (span : Meta.span)
   | [] ->
       (* There is no break! *)
       NoBreak
-  | [ _ ] ->
-      (* Single break context *)
-      Single
+  | [ _ ] -> Single checkpoint
   | ctxs ->
       (* Evaluate a second time so that the same break paths contain fresh IDs,
          then join all the contexts as before. *)
-      let ctxs = ctxs @ eval_break_ctxs () in
+      let ctxs = ctxs @ fst (eval_break_ctxs ()) in
       (* Join the contexts *)
       let break_ctx =
         loop_join_break_ctxs config span loop_id fixed_aids fixed_dids ctxs

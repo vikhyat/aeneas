@@ -131,6 +131,7 @@ let eval_loop_symbolic_apply_loop (config : config) (span : span)
     the context at the break. *)
 let eval_loop_symbolic_synthesize_loop_body (config : config) (span : span)
     (eval_loop_body : stl_cm_fun) (loop_id : LoopId.id) (fp_ctx : eval_ctx)
+    (checkpoint : loop_body_checkpoint option)
     (fp_input_abs : AbsId.id list) (fp_input_svalues : SymbolicValueId.id list)
     (fixed_aids : AbsId.Set.t) (fixed_dids : DummyVarId.Set.t)
     (break_info : (eval_ctx * AbsId.id list * SymbolicValueId.id list) option) :
@@ -141,8 +142,12 @@ let eval_loop_symbolic_synthesize_loop_body (config : config) (span : span)
      compute pretty names at extraction time *)
   let cc = SynthesizeSymbolic.save_snapshot fp_ctx in
 
-  (* First, evaluate the loop body starting from the **fixed-point** context *)
-  let ctx_resl, cf_loop = comp cc (eval_loop_body fp_ctx) in
+  let body =
+    match checkpoint with
+    | Some body -> body
+    | None -> eval_loop_body fp_ctx
+  in
+  let ctx_resl, cf_loop = comp cc body in
 
   (* Small helpers *)
   let reorder_input_abs (map : abs AbsId.Map.t) (absl : abs_id list) : abs list
@@ -254,7 +259,9 @@ let eval_loop_symbolic_synthesize_loop_body (config : config) (span : span)
             let break_values =
               List.map ValuesUtils.mk_tvalue_from_symbolic_value output_svalues
             in
-            cc (SA.LoopBreak (output_ctx, loop_id, break_values, break_abs))
+            cc (SA.LoopBreak
+                  (SynthesizeSymbolic.expression_context output_ctx, loop_id,
+                   break_values, break_abs))
         | Some (break_ctx, break_input_abs, break_input_svalues) ->
             (* Join with the break context *)
             [%ltrace
@@ -286,7 +293,9 @@ let eval_loop_symbolic_synthesize_loop_body (config : config) (span : span)
             in
             let input_abs = reorder_input_abs input_abs break_input_abs in
             (* Create the symbolic expression *)
-            cc (SA.LoopBreak (tgt_ctx, loop_id, input_values, input_abs)))
+            cc (SA.LoopBreak
+                  (SynthesizeSymbolic.expression_context tgt_ctx, loop_id,
+                   input_values, input_abs)))
     | Continue i ->
         (* We don't support nested loops for now *)
         [%cassert] span (i = 0) "Nested loops are not supported yet";
@@ -306,7 +315,9 @@ let eval_loop_symbolic_synthesize_loop_body (config : config) (span : span)
         let input_values = reorder_input_values input_values fp_input_svalues in
         let input_abs = reorder_input_abs input_abs fp_input_abs in
         let e =
-          cc (SA.LoopContinue (tgt_ctx, loop_id, input_values, input_abs))
+          cc (SA.LoopContinue
+                (SynthesizeSymbolic.expression_context tgt_ctx, loop_id,
+                 input_values, input_abs))
         in
         [%ldebug
           let ctx = Print.Contexts.eval_ctx_to_fmt_env ctx in
@@ -371,7 +382,7 @@ let eval_loop_symbolic (config : config) (span : span)
     ^
     match break_info with
     | NoBreak -> "no break ctx"
-    | Single -> "single break ctx"
+    | Single _ -> "single break ctx"
     | Multiple (break_ctx, _) -> eval_ctx_to_string ~span:(Some span) break_ctx];
 
   (* Compute the loop input parameters *)
@@ -387,14 +398,14 @@ let eval_loop_symbolic (config : config) (span : span)
     ^ String.concat ", "
         (List.map (symbolic_value_to_string ctx) fp_input_svalues)];
 
-  let break_info, break_abs_values =
+  let break_info, break_abs_values, checkpoint =
     match break_info with
     | NoBreak ->
         [%craise] span
           "(Infinite) loops which do not contain breaks are not supported yet"
-    | Single ->
+    | Single checkpoint ->
         [%ltrace "Single break"];
-        (None, None)
+        (None, None, checkpoint)
     | Multiple (break_ctx, break_abs) ->
         let break_input_abs_ids =
           List.map (fun (a : abs) -> a.abs_id) break_abs
@@ -413,7 +424,8 @@ let eval_loop_symbolic (config : config) (span : span)
           ^ String.concat ", "
               (List.map (symbolic_value_to_string ctx) break_input_svalues)];
         ( Some (break_ctx, break_input_abs_ids, break_input_svalue_ids),
-          Some (break_abs, break_input_svalues) )
+          Some (break_abs, break_input_svalues),
+          None )
   in
 
   (* "Call" the loop *)
@@ -428,8 +440,8 @@ let eval_loop_symbolic (config : config) (span : span)
   (* Synthesize the loop body *)
   let break_info', loop_body =
     eval_loop_symbolic_synthesize_loop_body config span eval_loop_body loop_id
-      fp_ctx input_abs_ids_list fp_input_svalue_ids fixed_aids fixed_dids
-      break_info
+      fp_ctx checkpoint input_abs_ids_list fp_input_svalue_ids fixed_aids
+      fixed_dids break_info
   in
 
   let break_ctx, break_abs, break_input_svalues =
@@ -463,6 +475,7 @@ let eval_loop_symbolic (config : config) (span : span)
     ^ "\n"];
 
   (* Put everything together *)
+  let entry_loop_ctx = SynthesizeSymbolic.expression_context entry_loop_ctx in
   let cc (next_expr : SA.expr) : SA.expr =
     let loop_expr =
       SymbolicAst.Loop

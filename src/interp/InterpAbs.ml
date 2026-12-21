@@ -89,7 +89,7 @@ let convert_value_to_abstractions (span : Meta.span) (abs_kind : abs_kind)
   (* We only call this on values inside mutable borrows *)
   let rec to_inputs (rid : RegionId.id) (v : tvalue) : tavalue list * tevalue =
     match v.value with
-    | VLiteral _ -> ([], { value = EValue (ctx.env, v); ty = v.ty })
+    | VLiteral _ -> ([], mk_evalue ctx.env v.ty v)
     | VAdt { variant_id; fields } ->
         [%cassert] span (ty_no_regions v.ty)
           "Nested borrows are not supported yet";
@@ -108,7 +108,7 @@ let convert_value_to_abstractions (span : Meta.span) (abs_kind : abs_kind)
             [%cassert] span (ty_no_regions v.ty)
               "Nested borrows are not supported yet";
             let avl, _ = decompose_shared_value span PNone rid v in
-            let ev : tevalue = { value = EValue (ctx.env, v); ty = v.ty } in
+            let ev : tevalue = mk_evalue ctx.env v.ty v in
             (avl, ev)
         | VMutLoan bid ->
             (* Push the avalue *)
@@ -137,7 +137,7 @@ let convert_value_to_abstractions (span : Meta.span) (abs_kind : abs_kind)
            can't be an input value and we're in a case of nested borrows) *)
         [%cassert] span (ty_no_regions v.ty)
           "Nested borrows are not supported yet";
-        ([], { value = EValue (ctx.env, v); ty = v.ty })
+        ([], mk_evalue ctx.env v.ty v)
   in
 
   (* Convert a value to abstractions *)
@@ -251,7 +251,7 @@ let convert_value_to_abstractions (span : Meta.span) (abs_kind : abs_kind)
               then { value = output; ty }
               else mk_simpl_etuple ~borrow_proj:true []
             in
-            let input = { value = EValue (ctx.env, v); ty } in
+            let input = mk_evalue ctx.env ty v in
             (* *)
             push_abs r [ nv ] (Some output) (Some input))
           regions
@@ -295,7 +295,7 @@ let convert_value_to_output_avalues (span : Meta.span) (ctx : eval_ctx)
   (* Convert a value to abstractions *)
   let rec to_output (v : tvalue) (proj_ty : ty) : tavalue list * tevalue =
     match (v.value, proj_ty) with
-    | VLiteral _, _ -> ([], mk_eignored (Some (ctx.env, v)) proj_ty)
+    | VLiteral _, _ -> ([], mk_eignored (Some (saved_value ctx.env v)) proj_ty)
     | VBottom, _ -> [%internal_error] span
     | VAdt { variant_id; fields }, TAdt tref ->
         let field_types =
@@ -334,7 +334,7 @@ let convert_value_to_output_avalues (span : Meta.span) (ctx : eval_ctx)
               in
               (* Create the output expression *)
               let output : tevalue =
-                let ignored = mk_eignored (Some (ctx.env, v)) ref_ty in
+                let ignored = mk_eignored (Some (saved_value ctx.env v)) ref_ty in
                 let value = EBorrow (EMutBorrow (pm, bid, ignored)) in
                 { value; ty = proj_ty }
               in
@@ -344,7 +344,7 @@ let convert_value_to_output_avalues (span : Meta.span) (ctx : eval_ctx)
           | VReservedMutBorrow _ ->
               (* This borrow should have been activated *)
               [%craise] span "Unexpected"
-        else ([], mk_eignored (Some (ctx.env, v)) proj_ty)
+        else ([], mk_eignored (Some (saved_value ctx.env v)) proj_ty)
     | VLoan _, _ ->
         (* TODO: should we project it or not (in which region abstraction should we put it)?
            We probably need to look at the borrows *inside*. *)
@@ -373,10 +373,10 @@ let convert_value_to_output_avalues (span : Meta.span) (ctx : eval_ctx)
             if ty_has_mut_borrow_for_region_in_set ctx.type_ctx.type_infos
                  regions proj_ty
             then { value = output; ty = proj_ty }
-            else mk_eignored (Some (ctx.env, v)) proj_ty
+            else mk_eignored (Some (saved_value ctx.env v)) proj_ty
           in
           ([ nv ], output)
-        else ([], mk_eignored (Some (ctx.env, v)) proj_ty)
+        else ([], mk_eignored (Some (saved_value ctx.env v)) proj_ty)
     | _ -> [%internal_error] span
   in
 
@@ -422,7 +422,7 @@ let convert_value_to_input_avalues (span : Meta.span) (ctx : eval_ctx)
             let input : tevalue =
               let value =
                 ELoan
-                  (EMutLoan (pm, bid, mk_eignored (Some (ctx.env, v)) inner_ty))
+                  (EMutLoan (pm, bid, mk_eignored (Some (saved_value ctx.env v)) inner_ty))
               in
               { value; ty }
             in
@@ -2772,7 +2772,7 @@ let project_context ~pending_borrows (span : Meta.span) (fixed_aids : AbsId.Set.
               if env.inside_output then
                 EIgnored
                   (Some
-                     ( ctx.env,
+                     ( [],
                        mk_tvalue_from_symbolic_value { sv_id; sv_ty = proj_ty }
                      ))
               else EBottom

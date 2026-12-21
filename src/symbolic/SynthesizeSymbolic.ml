@@ -107,17 +107,9 @@ let synthesize_symbolic_expansion_no_branching (span : Meta.span)
     (e : expr) : expr =
   synthesize_symbolic_expansion span sv place [ Some see ] [ e ]
 
-(* Delayed expressions use the environment to resolve loans. An uninitialized
-   local cannot contain a loan, and its binder is already in the mplace.
-   Compact before constructing the closure, never on the interpreter state. *)
 let expression_context (ctx : Contexts.eval_ctx) =
   if !Config.name_snapshots then ctx
-  else
-    let open Contexts in
-    let env = List.filter (function
-      | EBinding (BVar _, { value = VBottom; _ }) -> false
-      | _ -> true) ctx.env in
-    { ctx with env }
+  else { ctx with env = ValuesUtils.loan_environment ctx.env }
 
 let synthesize_function_call (span : Meta.span) (call_id : call_id)
     (ctx : Contexts.eval_ctx) (sg : (fun_sig * inst_fun_sig) option)

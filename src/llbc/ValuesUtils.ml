@@ -58,10 +58,36 @@ let concrete_borrows_in_value (v : tvalue) : bool =
     false
   with Found -> true
 
+(** Check if a value contains a loan (which is necessarily *concrete*: symbolic
+    values can't "hide" loans). *)
+let concrete_loans_in_value (v : tvalue) : bool =
+  let obj =
+    object
+      inherit [_] iter_tvalue
+      method! visit_loan_content _env _ = raise Found
+    end
+  in
+  (* We use exceptions *)
+  try
+    obj#visit_tvalue () v;
+    false
+  with Found -> true
+
+(* Delayed translation follows shared loans transitively. Keep every
+   loan-bearing binding, even when the loan is inside a mutable borrow.
+   This projection must never replace the live interpreter environment. *)
+let loan_environment (env : env) =
+  List.filter (function
+    | EBinding (_, { value = VBottom | VLiteral _ | VSymbolic _; _ }) -> false
+    | EBinding (_, v) -> concrete_loans_in_value v
+    | EAbs _ | EFrame -> true) env
+
 (* Pure translation only consults the saved environment to resolve concrete
    borrows. ID substitutions preserve concrete borrows in the saved value. *)
 let saved_value env v =
-  if concrete_borrows_in_value v then (env, v) else ([], v)
+  if not (concrete_borrows_in_value v) then ([], v)
+  else if !Config.name_snapshots then (env, v)
+  else (loan_environment env, v)
 
 let mk_eignored (ev : (env * tvalue) option) ty : tevalue =
   { value = EIgnored ev; ty }
@@ -204,21 +230,6 @@ let reserved_in_value (v : tvalue) : bool =
     object
       inherit [_] iter_tvalue
       method! visit_VReservedMutBorrow _env _ = raise Found
-    end
-  in
-  (* We use exceptions *)
-  try
-    obj#visit_tvalue () v;
-    false
-  with Found -> true
-
-(** Check if a value contains a loan (which is necessarily *concrete*: symbolic
-    values can't "hide" loans). *)
-let concrete_loans_in_value (v : tvalue) : bool =
-  let obj =
-    object
-      inherit [_] iter_tvalue
-      method! visit_loan_content _env _ = raise Found
     end
   in
   (* We use exceptions *)

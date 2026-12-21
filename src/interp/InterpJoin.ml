@@ -233,15 +233,29 @@ let reborrow_ashared_loans (span : Meta.span) (loop_id : LoopId.id option)
 
   let _, new_ctx_ids_map = compute_ctx_ids ctx in
 
-  (* Synthesize *)
-  let cf e =
-    (* Add the let-bindings which introduce the fresh symbolic values *)
-    List.fold_left
-      (fun e (sid, v) ->
-        let v = mk_tvalue_from_symbolic_value v in
-        let sv = SymbolicValueId.Map.find sid new_ctx_ids_map.sids_to_values in
-        SymbolicAst.IntroSymbolic (ctx, None, sv, VaSingleValue v, e))
-      e !sid_subst
+  (* Keep only the requested entries. A missing ID must still fail at
+     synthesis time, not while analyzing a body whose trace is discarded. *)
+  let cf =
+    match !sid_subst with
+    | [] -> Fun.id
+    | subst ->
+        let ctx = SynthesizeSymbolic.expression_context ctx in
+        let module M = SymbolicValueId.Map in
+        let values =
+          List.fold_left
+            (fun acc (sid, _) ->
+              match M.find_opt sid new_ctx_ids_map.sids_to_values with
+              | None -> acc
+              | Some sv -> M.add sid sv acc)
+            M.empty subst
+        in
+        fun e ->
+          List.fold_left
+            (fun e (sid, v) ->
+              let v = mk_tvalue_from_symbolic_value v in
+              let sv = M.find sid values in
+              SymbolicAst.IntroSymbolic (ctx, None, sv, VaSingleValue v, e))
+            e subst
   in
   Invariants.check_invariants span ctx;
   [%ldebug "resulting ctx:\n" ^ eval_ctx_to_string ctx];
@@ -428,14 +442,18 @@ let reborrow_symbolic_borrows (span : Meta.span) (loop_id : LoopId.id option)
   let fresh_absl = List.map (fun abs -> EAbs abs) !fresh_absl in
   let ctx = { ctx with env = List.append fresh_absl ctx.env } in
 
-  (* Synthesize *)
-  let cf e =
-    (* Add the let-bindings which introduce the fresh symbolic values *)
-    List.fold_left
-      (fun e (sv, nsv) ->
-        let sv = mk_tvalue_from_symbolic_value sv in
-        SymbolicAst.IntroSymbolic (ctx, None, nsv, VaSingleValue sv, e))
-      e !sid_subst
+  (* Add the let-bindings which introduce the fresh symbolic values. *)
+  let cf =
+    match !sid_subst with
+    | [] -> Fun.id
+    | subst ->
+        let ctx = SynthesizeSymbolic.expression_context ctx in
+        fun e ->
+          List.fold_left
+            (fun e (sv, nsv) ->
+              let sv = mk_tvalue_from_symbolic_value sv in
+              SymbolicAst.IntroSymbolic (ctx, None, nsv, VaSingleValue sv, e))
+            e subst
   in
   Invariants.check_invariants span ctx;
   [%ldebug "resulting ctx:\n" ^ eval_ctx_to_string ctx];
@@ -1343,11 +1361,16 @@ let destructure_shared_loans (span : Meta.span) (fixed_aids : AbsId.Set.t) :
   in
   let ctx = { ctx with env = env_map_abs destructure_abs ctx.env } in
 
-  let cc e =
-    List.fold_right
-      (fun (nsv, v) e ->
-        SymbolicAst.IntroSymbolic (ctx, None, nsv, VaSingleValue v, e))
-      !bindings e
+  let cc =
+    match !bindings with
+    | [] -> Fun.id
+    | bindings ->
+        let ctx = SynthesizeSymbolic.expression_context ctx in
+        fun e ->
+          List.fold_right
+            (fun (nsv, v) e ->
+              SymbolicAst.IntroSymbolic (ctx, None, nsv, VaSingleValue v, e))
+            bindings e
   in
 
   (ctx, cc)

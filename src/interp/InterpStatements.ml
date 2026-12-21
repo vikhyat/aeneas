@@ -692,6 +692,24 @@ and eval_statement_list (config : config) span (stmts : statement list) :
       let ctx_resl, cf_st2 = comp_seqs __FILE__ __LINE__ span ctx_res_cfl in
       (ctx_resl, cc_comp cf_st1 cf_st2)
 
+(* Fixed-point iterations discard the trace. Release each statement's
+   continuation before evaluating the suffix, keeping the same depth-first
+   order and all normal statement checks, including joins inside branches. *)
+and eval_loop_results (config : config) (stmts : statement list) (ctx : eval_ctx) :
+    (eval_ctx * statement_eval_res) list =
+  match stmts with
+  | [] -> [ (ctx, Unit) ]
+  | hd :: tl -> (
+      let results, _ = eval_statement config hd ctx in
+      match results with
+      | [ (ctx, Unit) ] -> eval_loop_results config tl ctx
+      | _ ->
+          List.concat_map
+            (function
+              | ctx, Unit -> eval_loop_results config tl ctx
+              | ((_, (Panic | Break _ | Continue _ | Return)) as exit) -> [ exit ])
+            results)
+
 and eval_block (config : config) (b : block) : stl_cm_fun =
  fun ctx ->
   [%ltrace
@@ -700,7 +718,10 @@ and eval_block (config : config) (b : block) : stl_cm_fun =
     ^ "):\n"
     ^ block_to_string_with_tab ctx b
     ^ "\n"];
-  eval_statement_list config b.span b.statements ctx
+  if config.results_only then
+    (eval_loop_results config b.statements ctx,
+     fun _ -> [%craise] b.span "Cannot synthesize a discarded block")
+  else eval_statement_list config b.span b.statements ctx
 
 and eval_statement_raw (config : config) (st : statement) : stl_cm_fun =
  fun ctx ->
@@ -824,8 +845,16 @@ and eval_statement_raw (config : config) (st : statement) : stl_cm_fun =
            with Errors.RFailure -> (results, cf))
       | _ -> (results, cf))
   | Loop loop_body ->
-      let eval_loop_body = eval_block config loop_body in
-      InterpLoops.eval_loop config st.span eval_loop_body ctx
+      InterpLoops.eval_loop config st.span
+        {
+          evaluate = eval_block config loop_body;
+          results =
+            (* In check mode also construct the intermediate branch and
+               loop expressions, validating their continuation arities. *)
+            let results_only = not !Config.sanity_checks in
+            eval_loop_results { config with results_only } loop_body.statements
+        }
+        ctx
   | Switch (data, branches) -> eval_switch config st.span data branches ctx
   | _ ->
       [%craise] st.span ("unsupported statement: " ^ show_statement_kind st.kind)
@@ -1218,25 +1247,29 @@ and eval_switch_with_join (config : config) (span : Meta.span)
        expressions of the branches into a single branching expression (i.e.,
        we group the expressions for the [then] and [else] branches into a single
        [if then else] expression. *)
-    let bound_expr = cf resl in
+    if config.results_only then
+      ([ (joined_ctx, Unit) ],
+       fun _ -> [%craise] span "Cannot synthesize a discarded join")
+    else
+      let bound_expr = cf resl in
 
-    (* Generate the let expression *)
-    let cf (el : SA.expr list) : SA.expr =
-      match el with
-      | [ next_expr ] ->
-          Let
-            {
-              bound_expr;
-              out_svalues = output_svalues;
-              out_abs = output_abs;
-              next_expr;
-              span;
-            }
-      | _ -> [%internal_error] span
-    in
+      (* Generate the let expression *)
+      let cf (el : SA.expr list) : SA.expr =
+        match el with
+        | [ next_expr ] ->
+            Let
+              {
+                bound_expr;
+                out_svalues = output_svalues;
+                out_abs = output_abs;
+                next_expr;
+                span;
+              }
+        | _ -> [%internal_error] span
+      in
 
-    (* Output the joined context *)
-    ([ (joined_ctx, Unit) ], cf))
+      (* Output the joined context *)
+      ([ (joined_ctx, Unit) ], cf))
 
 (** Evaluate a function call (auxiliary helper for [eval_statement]) *)
 and eval_function_call (config : config) (span : Meta.span) (call : call)

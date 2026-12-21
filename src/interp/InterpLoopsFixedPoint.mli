@@ -3,6 +3,12 @@ open Cps
 open Contexts
 open InterpUtils
 
+(** Only evaluations that can feed synthesis need a continuation. *)
+type loop_body = {
+  evaluate : stl_cm_fun;
+  results : eval_ctx -> (eval_ctx * statement_eval_res) list;
+}
+
 (** Compute a fixed-point for the context at the entry of the loop. We also
     return:
     - the sets of fixed ids
@@ -20,10 +26,7 @@ val compute_loop_entry_fixed_point :
   config ->
   Meta.span ->
   loop_id ->
-  (* This function is the function to evaluate the loop body (eval_statement applied
-     to the proper arguments). We need to take it as input because [compute_loop_entry_fixed_point]
-     is mutually recursive with [eval_statement], but doesn't live in the same module. *)
-  Cps.stl_cm_fun ->
+  loop_body ->
   eval_ctx ->
   eval_ctx * ids_sets
 
@@ -42,7 +45,7 @@ val compute_loop_break_context :
   config ->
   Meta.span ->
   LoopId.id ->
-  stl_cm_fun ->
+  loop_body ->
   eval_ctx ->
   AbsId.Set.t ->
   DummyVarId.Set.t ->

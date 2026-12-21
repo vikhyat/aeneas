@@ -23,10 +23,12 @@ type interpreter_mode = ConcreteMode | SymbolicMode [@@deriving show]
 type config = {
   mode : interpreter_mode;
       (** Concrete mode (interpreter) or symbolic mode (for synthesis) **)
+  results_only : bool;
+      (** The caller consumes exit states, never the generated expression. *)
 }
 [@@deriving show]
 
-let mk_config (mode : interpreter_mode) : config = { mode }
+let mk_config (mode : interpreter_mode) : config = { mode; results_only = false }
 
 type type_ctx = {
   type_decls_groups : type_declaration_group TypeDeclId.Map.t;

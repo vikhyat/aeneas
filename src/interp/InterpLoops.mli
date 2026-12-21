@@ -62,6 +62,5 @@ open Meta
 
 (** Evaluate a loop.
 
-    The `stl_cm_fun` required as input must be the function to evaluate the loop
-    body (i.e., `eval_statement` applied to the loop body). *)
-val eval_loop : config -> span -> stl_cm_fun -> stl_cm_fun
+    The caller provides both full and results-only evaluation of the body. *)
+val eval_loop : config -> span -> InterpLoopsFixedPoint.loop_body -> stl_cm_fun

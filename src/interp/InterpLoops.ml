@@ -135,7 +135,7 @@ let eval_loop_symbolic_synthesize_loop_body (config : config) (span : span)
     (fp_input_abs : AbsId.id list) (fp_input_svalues : SymbolicValueId.id list)
     (fixed_aids : AbsId.Set.t) (fixed_dids : DummyVarId.Set.t)
     (break_info : (eval_ctx * AbsId.id list * SymbolicValueId.id list) option) :
-    (eval_ctx * abs list * symbolic_value list) option * SA.expr =
+    (eval_ctx * abs list * symbolic_value list) option * SA.expr option =
   [%ldebug "fp_ctx:\n" ^ eval_ctx_to_string fp_ctx];
 
   (* Save a snapshot of the context as meta-information: it is useful to
@@ -331,11 +331,13 @@ let eval_loop_symbolic_synthesize_loop_body (config : config) (span : span)
   (* Apply and compose *)
   let el = List.map eval_after_loop_iter ctx_resl in
   let break_info = !ctx_info_at_break in
-  (break_info, cf_loop el)
+  (* Always match exits against the loop contract. Only synthesis
+     needs the expression assembled from the matched edges. *)
+  (break_info, if config.results_only then None else Some (cf_loop el))
 
 (** Evaluate a loop in symbolic mode *)
 let eval_loop_symbolic (config : config) (span : span)
-    (eval_loop_body : stl_cm_fun) : st_cm_fun =
+    (eval_loop_body : loop_body) : st_cm_fun =
  fun ctx ->
   (* Debug *)
   [%ltrace "Context:\n" ^ eval_ctx_to_string ~span:(Some span) ctx ^ "\n"];
@@ -439,9 +441,9 @@ let eval_loop_symbolic (config : config) (span : span)
 
   (* Synthesize the loop body *)
   let break_info', loop_body =
-    eval_loop_symbolic_synthesize_loop_body config span eval_loop_body loop_id
-      fp_ctx checkpoint input_abs_ids_list fp_input_svalue_ids fixed_aids
-      fixed_dids break_info
+    eval_loop_symbolic_synthesize_loop_body config span eval_loop_body.evaluate
+      loop_id fp_ctx checkpoint input_abs_ids_list fp_input_svalue_ids
+      fixed_aids fixed_dids break_info
   in
 
   let break_ctx, break_abs, break_input_svalues =
@@ -487,7 +489,7 @@ let eval_loop_symbolic (config : config) (span : span)
           input_abs_to_abs = input_abs;
           break_svalues = break_input_svalues;
           break_abs;
-          loop_expr = loop_body;
+          loop_expr = Option.get loop_body;
           next_expr;
           span;
           ctx = entry_loop_ctx;
@@ -497,11 +499,11 @@ let eval_loop_symbolic (config : config) (span : span)
   in
   ((break_ctx, Unit), cc)
 
-let eval_loop (config : config) (span : span) (eval_loop_body : stl_cm_fun) :
+let eval_loop (config : config) (span : span) (eval_loop_body : loop_body) :
     stl_cm_fun =
  fun ctx ->
   match config.mode with
-  | ConcreteMode -> (eval_loop_concrete span eval_loop_body) ctx
+  | ConcreteMode -> (eval_loop_concrete span eval_loop_body.evaluate) ctx
   | SymbolicMode ->
       (* Preemptively simplify the context by ending the unnecessary borrows/loans and getting
          rid of the useless symbolic values (which are in anonymous variables) *)

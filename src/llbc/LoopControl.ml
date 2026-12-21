@@ -135,22 +135,31 @@ let lower_outer_exits (body : expr_body) =
       | ({ kind = (Break _ | Continue _ | Return); _ } as s) :: _ -> [s]
       | s :: ss -> s :: trim ss
     in
-    let has_loop_or_return body =
+    let has_exit_work ~include_returns body =
       let scan = object
         inherit [_] iter_statement as super
-        method! visit_Return () = raise Utils.Found
+        method! visit_Return () = if include_returns then raise Utils.Found
         method! visit_Loop () b =
           if is_forward_label b then super#visit_Loop () b else raise Utils.Found
       end in
       try scan#visit_block () body; false with Utils.Found -> true
     in
-    let rec walk depth wrap (b : block) =
+    let rec walk ~prefer_loop depth wrap (b : block) =
       let rec visit = function
         | [] -> []
         | s :: ss when Option.is_some !tail -> s :: ss
         | (s :: ss as all) ->
-            let candidate = wrap (trim all) in
-            if is_forward_label candidate && has_loop_or_return candidate then (
+            let suffix = trim all in
+            let candidate = wrap suffix in
+            (* Prefer a real loop which this split actually removes. A loop in
+               a reconstructed parent suffix would still be in the original
+               body, even if this branch returns before reaching it. *)
+            let useful () =
+              if prefer_loop then
+                has_exit_work ~include_returns:false { b with statements = suffix }
+              else has_exit_work ~include_returns:true candidate
+            in
+            if is_forward_label candidate && useful () then (
               let p = fresh st.span in
               tail := Some (p, candidate);
               [set s.span p true; stmt s.span (Break depth)])
@@ -158,19 +167,27 @@ let lower_outer_exits (body : expr_body) =
               let s = match s.kind with
                 | Switch (data, branches) ->
                     let cont xs = wrap (trim (xs @ ss)) in
-                    { s with kind = Switch (data, List.map (walk depth cont) branches) }
+                    { s with kind = Switch (data, List.map (walk ~prefer_loop depth cont) branches) }
                 | Loop child when is_forward_label child ->
                     let cont xs =
                       wrap ({ s with kind = Loop { child with statements = xs } } :: trim ss)
                     in
-                    { s with kind = Loop (walk (depth + 1) cont child) }
+                    { s with kind = Loop (walk ~prefer_loop (depth + 1) cont child) }
                 | _ -> s
               in
               s :: visit ss
       in
       { b with statements = visit b.statements }
     in
-    let loop = walk 0 (fun statements -> {loop with statements}) loop in
+    let split ~prefer_loop =
+      walk ~prefer_loop 0 (fun statements -> {loop with statements}) loop
+    in
+    let loop =
+      if has_exit_work ~include_returns:false loop then
+        let result = split ~prefer_loop:true in
+        if Option.is_some !tail then result else split ~prefer_loop:false
+      else split ~prefer_loop:false
+    in
     match !tail with
     | None -> lower st loop
     | Some (p, continuation) ->

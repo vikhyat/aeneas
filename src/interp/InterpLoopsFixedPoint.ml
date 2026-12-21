@@ -26,9 +26,15 @@ let loop_abs_reorder_and_add_info (span : Meta.span) (fixed_ids : ids_sets)
   in
   ctx_map_abs add_cont fp
 
+(** Only evaluations that can feed synthesis need a continuation. *)
+type loop_body = {
+  evaluate : stl_cm_fun;
+  results : eval_ctx -> (eval_ctx * statement_eval_res) list;
+}
+
 (* TODO: remove the output ids_sets *)
 let compute_loop_entry_fixed_point (config : config) (span : Meta.span)
-    (loop_id : LoopId.id) (eval_loop_body : stl_cm_fun) (ctx0 : eval_ctx) :
+    (loop_id : LoopId.id) (body : loop_body) (ctx0 : eval_ctx) :
     eval_ctx * ids_sets =
   (* Introduce "reborrows" for the shared values in the abstractions, so that
      the shared values in the fixed abstractions never get modified (technically,
@@ -148,7 +154,7 @@ let compute_loop_entry_fixed_point (config : config) (span : Meta.span)
        ^ " iterations"))
     else
       (* Evaluate the loop body to register the different contexts upon reentry *)
-      let ctx_resl, _ = eval_loop_body ctx in
+      let ctx_resl = body.results ctx in
       (* Keep only the contexts which reached a `continue`. *)
       let keep_continue_ctx (ctx, res) =
         [%ltrace "register_continue_ctx"];
@@ -235,7 +241,7 @@ type break_ctx =
   | Multiple of (eval_ctx * abs list)  (** We joined multiple break contexts *)
 
 let compute_loop_break_context (config : config) (span : Meta.span)
-    (loop_id : LoopId.id) (eval_loop_body : stl_cm_fun) (fp_ctx : eval_ctx)
+    (loop_id : LoopId.id) (body : loop_body) (fp_ctx : eval_ctx)
     (fixed_aids : AbsId.Set.t) (fixed_dids : DummyVarId.Set.t) : break_ctx =
   [%ltrace
     "Initial fixed-point context:\n"
@@ -268,9 +274,7 @@ let compute_loop_break_context (config : config) (span : Meta.span)
      leading to a unification issue. In order to address the issue, we reevaluate
      the body once to refresh the ids: joining all the resulting break contexts
      then introduces all the necessary abstractions. *)
-  let eval_break_ctxs () =
-    (* Evaluate the loop body to register the different contexts at a break. *)
-    let ((ctx_resl, _) as body) = eval_loop_body analysis_ctx in
+  let break_contexts ctx_resl =
     let keep_break_ctx (ctx, res) : eval_ctx option =
       [%ltrace "register_break_ctx"];
       match res with
@@ -283,19 +287,18 @@ let compute_loop_break_context (config : config) (span : Meta.span)
           [%cassert] span (i = 0) "Breaks to outer loops not supported yet";
           Some ctx
     in
-    let breaks = List.filter_map keep_break_ctx ctx_resl in
-    (* A single break contributes no IDs to a join. Its original evaluation,
-       including the continuation for all paths, can be consumed once during
-       synthesis. Never reuse a body after stripping loop continuations or
-       across a join that needs independently fresh IDs. *)
-    let checkpoint =
-      match breaks with
-      | [ _ ] when not needs_strip -> Some body
-      | _ -> None
-    in
-    (breaks, checkpoint)
+    List.filter_map keep_break_ctx ctx_resl
   in
-  let break_ctxs, checkpoint = eval_break_ctxs () in
+  (* Only a single break evaluated from the unchanged fixed point can
+     supply synthesis. Drop the continuation before a fresh-ID replay. *)
+  let break_ctxs, checkpoint =
+    if needs_strip then (break_contexts (body.results analysis_ctx), None)
+    else
+      let ((results, _) as checkpoint) = body.evaluate analysis_ctx in
+      match break_contexts results with
+      | [ _ ] as breaks -> (breaks, Some checkpoint)
+      | breaks -> (breaks, None)
+  in
 
   [%ltrace
     "about to join the contexts at the breaks:\n"
@@ -316,7 +319,7 @@ let compute_loop_break_context (config : config) (span : Meta.span)
   | ctxs ->
       (* Evaluate a second time so that the same break paths contain fresh IDs,
          then join all the contexts as before. *)
-      let ctxs = ctxs @ fst (eval_break_ctxs ()) in
+      let ctxs = ctxs @ break_contexts (body.results analysis_ctx) in
       (* Join the contexts *)
       let break_ctx =
         loop_join_break_ctxs config span loop_id fixed_aids fixed_dids ctxs

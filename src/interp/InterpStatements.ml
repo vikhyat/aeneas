@@ -693,6 +693,7 @@ let rec eval_statement (config : config) (st : statement) : stl_cm_fun =
   Invariants.check_invariants st.span ctx;
 
   (* Evaluate the statement *)
+  if !TransferGraph.directory <> "" then ExitGraph.unwind ctx st;
   let results, synth = eval_statement_raw config st ctx in
   (if !TransferGraph.directory <> "" then
      match st.kind with

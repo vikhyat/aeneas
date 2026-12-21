@@ -1,6 +1,7 @@
 (** Snapshot the two substitutions and the result actually passed to
     synthesis. Structural atoms share one exact interning table per row.
     Individual rows are self-contained, even for speculative join attempts. *)
+open Types
 open Values
 open Contexts
 
@@ -130,3 +131,61 @@ let single_break expected actual incoming outgoing =
     identities incoming; identities outgoing;
     List.concat_map facts incoming; List.concat_map facts outgoing;
     shapes incoming; shapes outgoing]
+
+(* One journal per match attempt. Probe the operands before matching, not
+   the assignments made by the substitution tables. Backtracking restores
+   the recorded obligations along with the speculative candidate. *)
+type journal = {
+  enabled : bool;
+  atom : tvalue -> int;
+  mutable facts : (int * int * int) list;
+}
+
+let journal enabled = { enabled; atom = intern (); facts = [] }
+
+let pair j kind id x y =
+  if j.enabled then j.facts <- (kind, id x, id y) :: j.facts
+
+let value_pair j ~source sid v =
+  if j.enabled then
+    j.facts <- ((if source then 6 else 7), SymbolicValueId.to_int sid, j.atom v)
+      :: j.facts
+
+let owner_pair j (a : abs) (b : abs) =
+  if j.enabled then (
+    let pairs kind id xs ys =
+      if List.length xs = List.length ys then List.iter2 (pair j kind id) xs ys
+    in
+    pair j 4 AbsId.to_int a.abs_id b.abs_id;
+    pairs 4 AbsId.to_int (AbsId.Set.elements a.parents) (AbsId.Set.elements b.parents);
+    let regions (x : abs) =
+      RegionId.Set.elements (TypesUtils.region_set_get_region_ids x.regions.owned)
+    in
+    pairs 0 RegionId.to_int (regions a) (regions b))
+
+let mapping j equiv (fixed : InterpUtils.ids_sets) regions borrows loans both
+    owners symbols values =
+  let buf = Buffer.create 256 in
+  Printf.bprintf buf "mapping %d" (Bool.to_int equiv);
+  let row tag kind x y =
+    Printf.bprintf buf " %d %d %d %d" tag kind x y
+  in
+  let seed kind id fixed = List.iter (fun x -> row 0 kind (id x) 0) fixed in
+  seed 0 RegionId.to_int (RegionId.Set.elements fixed.rids);
+  seed 1 BorrowId.to_int (BorrowId.Set.elements fixed.borrow_ids);
+  seed 2 BorrowId.to_int (BorrowId.Set.elements fixed.loan_ids);
+  seed 3 BorrowId.to_int (BorrowId.Set.elements fixed.blids);
+  seed 4 AbsId.to_int (AbsId.Set.elements fixed.aids);
+  seed 5 SymbolicValueId.to_int (SymbolicValueId.Set.elements fixed.sids);
+  List.iter (fun (kind, x, y) -> row 1 kind x y) j.facts;
+  let result kind id pairs =
+    List.iter (fun (x,y) -> row 2 kind (id x) (id y)) pairs
+  in
+  result 0 RegionId.to_int (RegionId.InjSubst.bindings regions);
+  result 1 BorrowId.to_int (BorrowId.InjSubst.bindings borrows);
+  result 2 BorrowId.to_int (BorrowId.InjSubst.bindings loans);
+  result 3 BorrowId.to_int (BorrowId.InjSubst.bindings both);
+  result 4 AbsId.to_int (AbsId.InjSubst.bindings owners);
+  result 5 SymbolicValueId.to_int (SymbolicValueId.InjSubst.bindings symbols);
+  SymbolicValueId.Map.iter (fun x y -> row 2 6 (SymbolicValueId.to_int x) (j.atom y)) values;
+  TransferGraph.emit (Buffer.contents buf)

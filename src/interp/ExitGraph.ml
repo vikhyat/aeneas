@@ -76,3 +76,67 @@ let emit kind before after =
 let terminal kind ctx =
   if !TransferGraph.directory <> "" then
     emit kind (snapshot ~return_slot:true ctx None) []
+
+(* The interpreter does not execute the failure handler. Observe the
+   erased LLBC prefix at statement entry, before operand moves. Each
+   referenced local carries its frame-local pre-state. Unknown effects
+   stay explicit, including projected moves and destructor calls. *)
+let unwind (ctx : eval_ctx) (st : LlbcAst.statement) =
+  let open LlbcAst in
+  let record ?(unknown = false) kind operands (cleanup : block) =
+    let locals = Hashtbl.create 16 in
+    let rec collect = function
+      | [] | EFrame :: _ -> ()
+      | EBinding (BVar var, v) :: rest ->
+          let state = match v.value with VBottom -> 1 | VLiteral _ -> 2 | _ -> 3 in
+          Hashtbl.replace locals var.index state;
+          collect rest
+      | _ :: rest -> collect rest
+    in
+    collect ctx.env;
+    let local op id =
+      (op, LocalId.to_int id, Option.value ~default:0 (Hashtbl.find_opt locals id))
+    in
+    let opaque = (8, 0, 0) in
+    let place op (p : place) =
+      match p.kind with PlaceLocal id -> local op id | _ -> opaque
+    in
+    let initial = List.filter_map (function
+      | Move p -> Some (place 0 p)
+      | Copy _ | Constant _ -> None
+      | Read _ -> Some opaque) operands in
+    let step (s : statement) =
+      match s.kind with
+      | StorageDead id -> local 1 id
+      | Drop (p, _, Conditional, _) -> place 2 p
+      | Drop (p, _, Precise, _) -> place 3 p
+      | UnwindResume -> (4, 0, 0)
+      | UnwindTerminate _ -> (5, 0, 0)
+      | UndefinedBehavior -> (6, 0, 0)
+      | Break n -> (7, n, 0)
+      | Nop -> (9, 0, 0)
+      | _ -> opaque
+    in
+    let ops = (if unknown then [opaque] else initial) @ List.map step cleanup.statements in
+    let b = Buffer.create 128 in
+    Printf.bprintf b "unwind %d %d %d %d" kind
+      (StatementId.to_int st.statement_id) (BlockId.to_int cleanup.block_id)
+      (List.length ops);
+    List.iter (fun (op, id, state) -> Printf.bprintf b " %d %d %d" op id state) ops;
+    TransferGraph.emit (Buffer.contents b)
+  in
+  let args (call : call) =
+    match call.func with
+    | FnOpRegular _ -> call.args
+    | FnOpDynamic (operand, _) -> operand :: call.args
+  in
+  match st.kind with
+  | Call (call, _, cleanup) -> record 0 (args call) cleanup
+  | Drop (p, _, _, cleanup) -> record 1 [Move p] cleanup
+  | Assert (a, AbortPanic, cleanup) -> record 2 [a.cond] cleanup
+  | Assert (_, _, cleanup) ->
+      (* Failure is termination or UB, rather than an ordinary unwind. *)
+      record ~unknown:true 2 [] cleanup
+  | Panic (call, cleanup) -> record 3 (args call) cleanup
+  | DropEmptyBox (p, cleanup) -> record 4 [Move p] cleanup
+  | _ -> ()

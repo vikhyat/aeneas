@@ -1853,7 +1853,8 @@ module MakeJoinMatcher (S : MatchJoinState) : PrimMatcher = struct
   let match_avalues _ _ _ _ = [%craise_recover] S.recover span "Unreachable"
 end
 
-module MakeCheckEquivMatcher (S : MatchCheckEquivState) : CheckEquivMatcher =
+module EquivMatcher (S : MatchCheckEquivState)
+    (Log : sig val trace : JoinGraph.journal end) : CheckEquivMatcher =
 struct
   let span = S.span
   let recover = S.recover
@@ -1958,6 +1959,7 @@ struct
       match (r0, r1) with
       | RStatic, RStatic -> r1
       | RVar (Free rid0), RVar (Free rid1) ->
+          JoinGraph.pair Log.trace 0 RegionId.to_int rid0 rid1;
           let rid = match_rid rid0 rid1 in
           RVar (Free rid)
       | _ -> raise (Distinct "match_rtys")
@@ -1980,6 +1982,7 @@ struct
     [%ldebug
       "bid0: " ^ BorrowId.to_string bid0 ^ ", bid1: " ^ BorrowId.to_string bid1];
 
+    JoinGraph.pair Log.trace 1 BorrowId.to_int bid0 bid1;
     let bid = match_borrow_id bid0 bid1 in
     (* If we don't check for equivalence (i.e., we apply a fixed-point),
        we lookup the shared values and match them.
@@ -2004,16 +2007,19 @@ struct
   let match_mut_borrows (_ : tvalue_matcher) (_ : eval_ctx) (_ : eval_ctx)
       (_ty : ety) (bid0 : borrow_id) (_bv0 : tvalue) (bid1 : borrow_id)
       (_bv1 : tvalue) (bv : tvalue) : borrow_id * tvalue =
+    JoinGraph.pair Log.trace 1 BorrowId.to_int bid0 bid1;
     let bid = match_borrow_id bid0 bid1 in
     (bid, bv)
 
   let match_shared_loans (_ : tvalue_matcher) (_ : eval_ctx) (_ : eval_ctx)
       (ty : ety) (id0 : loan_id) (id1 : loan_id) (sv : tvalue) : tvalue =
+    JoinGraph.pair Log.trace 2 BorrowId.to_int id0 id1;
     let id = match_loan_id id0 id1 in
     { value = VLoan (VSharedLoan (id, sv)); ty }
 
   let match_mut_loans (_ : tvalue_matcher) (_ : eval_ctx) (_ : eval_ctx)
       (ty : ety) (bid0 : loan_id) (bid1 : loan_id) : tvalue =
+    JoinGraph.pair Log.trace 2 BorrowId.to_int bid0 bid1;
     let bid = match_loan_id bid0 bid1 in
     { value = VLoan (VMutLoan bid); ty }
 
@@ -2038,6 +2044,12 @@ struct
   let match_symbolic_values (_ : tvalue_matcher) (ctx0 : eval_ctx)
       (ctx1 : eval_ctx) (sv0 : symbolic_value) (sv1 : symbolic_value) :
       symbolic_value =
+    if Log.trace.enabled then (
+      if S.check_equiv then
+        JoinGraph.pair Log.trace 5 SymbolicValueId.to_int sv0.sv_id sv1.sv_id
+      else
+        JoinGraph.value_pair Log.trace ~source:true sv0.sv_id
+          { value = VSymbolic sv1; ty = Substitute.erase_regions sv1.sv_ty });
     let id0 = sv0.sv_id in
     let id1 = sv1.sv_id in
 
@@ -2090,6 +2102,7 @@ struct
     if S.check_equiv then raise (Distinct "match_symbolic_with_other")
     else (
       [%sanity_check_recover] S.recover span symbolic_is_left;
+      JoinGraph.value_pair Log.trace ~source:symbolic_is_left sv.sv_id v;
       let id = sv.sv_id in
       (* Check: fixed values are fixed *)
       [%sanity_check_recover] S.recover span
@@ -2144,6 +2157,7 @@ struct
     (* We are checking whether that two environments are equivalent:
        there shouldn't be any projection markers *)
     [%sanity_check_recover] S.recover span (pm0 = PNone && pm1 = PNone);
+    JoinGraph.pair Log.trace 1 BorrowId.to_int bid0 bid1;
     let bid = match_borrow_id bid0 bid1 in
     (* It's always safer to refresh shared borrow ids *)
     let sid = ctx0.fresh_shared_borrow_id () in
@@ -2155,6 +2169,7 @@ struct
     (* We are checking whether that two environments are equivalent:
        there shouldn't be any projection markers *)
     [%sanity_check_recover] S.recover span (pm0 = PNone && pm1 = PNone);
+    JoinGraph.pair Log.trace 1 BorrowId.to_int bid0 bid1;
     let bid = match_borrow_id bid0 bid1 in
     let value = ABorrow (AMutBorrow (PNone, bid, av)) in
     { value; ty }
@@ -2164,6 +2179,7 @@ struct
     (* We are checking whether that two environments are equivalent:
        there shouldn't be any projection markers *)
     [%sanity_check_recover] S.recover span (pm0 = PNone && pm1 = PNone);
+    JoinGraph.pair Log.trace 2 BorrowId.to_int id0 id1;
     let bid = match_loan_id id0 id1 in
     let value = ALoan (ASharedLoan (PNone, bid, v, av)) in
     { value; ty }
@@ -2178,6 +2194,7 @@ struct
       ^ "\n- ty: " ^ ty_to_string ctx0 ty ^ "\n- av: "
       ^ tavalue_to_string ~span:(Some span) ctx1 av];
 
+    JoinGraph.pair Log.trace 2 BorrowId.to_int id0 id1;
     let id = match_loan_id id0 id1 in
     let value = ALoan (AMutLoan (PNone, id, av)) in
     { value; ty }
@@ -2190,7 +2207,9 @@ struct
     let bid =
       match (bid0, bid1) with
       | None, None -> None
-      | Some bid0, Some bid1 -> Some (match_borrow_id bid0 bid1)
+      | Some bid0, Some bid1 ->
+          JoinGraph.pair Log.trace 1 BorrowId.to_int bid0 bid1;
+          Some (match_borrow_id bid0 bid1)
       | _ -> raise (Distinct "match_aignored_mut_borrow: bids")
     in
     { value = ABorrow (AIgnoredMutBorrow (bid, child)); ty }
@@ -2221,6 +2240,7 @@ struct
     let { proj = proj1; loans = loans1 } : aproj_borrows = proj1 in
     [%sanity_check_recover] S.recover span (loans0 = [] && loans1 = []);
     (* Match the ids of the symbolic values *)
+    JoinGraph.pair Log.trace 5 SymbolicValueId.to_int proj0.sv_id proj1.sv_id;
     let sv_id = match_symbolic_value_ids proj0.sv_id proj1.sv_id in
     let proj : symbolic_proj = { sv_id; proj_ty } in
     { value = ASymbolic (PNone, AProjBorrows { proj; loans = [] }); ty }
@@ -2245,6 +2265,7 @@ struct
     [%sanity_check_recover] S.recover span (consumed0 = [] && consumed1 = []);
     [%sanity_check_recover] S.recover span (borrows0 = [] && borrows1 = []);
     (* Match the ids of the symbolic values *)
+    JoinGraph.pair Log.trace 5 SymbolicValueId.to_int proj0.sv_id proj1.sv_id;
     let sv_id = match_symbolic_value_ids proj0.sv_id proj1.sv_id in
     let proj : symbolic_proj = { sv_id; proj_ty } in
     let proj = AProjLoans { proj; consumed = []; borrows = [] } in
@@ -2261,11 +2282,13 @@ struct
         (asb1 : abstract_shared_borrow) : abstract_shared_borrow =
       match (asb0, asb1) with
       | AsbBorrow (bid0, _sid0), AsbBorrow (bid1, _sid1) ->
+          JoinGraph.pair Log.trace 1 BorrowId.to_int bid0 bid1;
           let bid = match_borrow_id bid0 bid1 in
           (* It's always safer to refresh shared borrow ids *)
           let sid = ctx0.fresh_shared_borrow_id () in
           AsbBorrow (bid, sid)
       | AsbProjReborrows proj0, AsbProjReborrows proj1 ->
+          JoinGraph.pair Log.trace 5 SymbolicValueId.to_int proj0.sv_id proj1.sv_id;
           let sv_id = match_symbolic_value_ids proj0.sv_id proj1.sv_id in
           let proj_ty = match_rtys ctx0 ctx1 proj0.proj_ty proj1.proj_ty in
           AsbProjReborrows { sv_id; proj_ty }
@@ -2283,6 +2306,9 @@ struct
       ^ tavalue_to_string ~span:(Some span) ctx1 v1];
     raise (Distinct "match_avalues")
 end
+
+module MakeCheckEquivMatcher (S : MatchCheckEquivState) =
+  EquivMatcher (S) (struct let trace = JoinGraph.journal false end)
 
 let match_ctxs (span : Meta.span) ~(check_equiv : bool)
     ?(check_kind : bool = true) ?(check_can_end : bool = true)
@@ -2335,8 +2361,10 @@ let match_ctxs (span : Meta.span) ~(check_equiv : bool)
     ref SymbolicValueId.Map.empty
   in
 
+  let trace = JoinGraph.journal (!TransferGraph.directory <> "") in
+  let module Log = struct let trace = trace end in
   let save_maps () =
-    ( !rid_map,
+    ( trace.facts, !rid_map,
       !blid_map,
       !borrow_id_map,
       !loan_id_map,
@@ -2345,13 +2373,14 @@ let match_ctxs (span : Meta.span) ~(check_equiv : bool)
       !sid_to_value_map )
   in
   let restore_maps
-      ( rid_map0,
+      ( facts, rid_map0,
         blid_map0,
         borrow_id_map0,
         loan_id_map0,
         aid_map0,
         sid_map0,
         sid_to_value_map0 ) =
+    trace.facts <- facts;
     rid_map := rid_map0;
     blid_map := blid_map0;
     borrow_id_map := borrow_id_map0;
@@ -2375,7 +2404,7 @@ let match_ctxs (span : Meta.span) ~(check_equiv : bool)
     let lookup_shared_value_in_ctx0 = lookup_shared_value_in_ctx0
     let lookup_shared_value_in_ctx1 = lookup_shared_value_in_ctx1
   end in
-  let module CEM = MakeCheckEquivMatcher (S) in
+  let module CEM = EquivMatcher (S) (Log) in
   let module M = MakeMatcher (CEM) in
   (* When matching abstractions we allow backtracking, so we need an alternative
      version of the matchers where [recover] is true *)
@@ -2393,7 +2422,7 @@ let match_ctxs (span : Meta.span) ~(check_equiv : bool)
     let lookup_shared_value_in_ctx0 = lookup_shared_value_in_ctx0
     let lookup_shared_value_in_ctx1 = lookup_shared_value_in_ctx1
   end in
-  let module RecoverCEM = MakeCheckEquivMatcher (RecoverS) in
+  let module RecoverCEM = EquivMatcher (RecoverS) (Log) in
   let module RecoverM = MakeMatcher (RecoverCEM) in
   (* Match the environments - we assume that they have the same structure
      (and fail if they don't) *)
@@ -2470,6 +2499,7 @@ let match_ctxs (span : Meta.span) ~(check_equiv : bool)
       if recover then raise Errors.RFailure else raise (Distinct msg)
     in
 
+    JoinGraph.owner_pair trace abs0 abs1;
     let _ = match_aid abs_id0 abs_id1 in
     if check_kind && kind0 <> kind1 then
       raise_distinct "match_abstractions: kind";
@@ -2708,6 +2738,9 @@ let match_ctxs (span : Meta.span) ~(check_equiv : bool)
       sid_to_value_map = !sid_to_value_map;
     }
   in
+  if trace.enabled then
+    JoinGraph.mapping trace check_equiv fixed_ids maps.rid_map maps.borrow_id_map
+      maps.loan_id_map maps.blid_map maps.aid_map maps.sid_map maps.sid_to_value_map;
   maps
 
 let try_match_ctxs (span : Meta.span) ~(check_equiv : bool)

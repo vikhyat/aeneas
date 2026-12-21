@@ -385,6 +385,24 @@ let rec apply_eproj_borrows (span : Meta.span) (check_symbolic_no_ended : bool)
     in
     { value; ty }
 
+(* Observe only outer calls. The recursive calls above use their
+   original bindings and therefore produce a single tree per operation. *)
+let apply_proj_borrows span check ctx regions v ty =
+  if !TransferGraph.directory = "" then apply_proj_borrows span check ctx regions v ty
+  else
+    let finish = WritebackGraph.projection span ctx regions v ty 0 in
+    let result = apply_proj_borrows span check ctx regions v ty in
+    finish (`A result);
+    result
+
+let apply_eproj_borrows span check ctx regions v ty =
+  if !TransferGraph.directory = "" then apply_eproj_borrows span check ctx regions v ty
+  else
+    let finish = WritebackGraph.projection span ctx regions v ty 1 in
+    let result = apply_eproj_borrows span check ctx regions v ty in
+    finish (`E result);
+    result
+
 let symbolic_expansion_non_borrow_to_value (span : Meta.span)
     (sv : symbolic_value) (see : symbolic_expansion) : tvalue =
   let ty = Subst.erase_regions sv.sv_ty in

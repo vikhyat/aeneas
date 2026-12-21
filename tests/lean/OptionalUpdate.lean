@@ -64,4 +64,60 @@ def update
     let cell2 := borrow_back o1
     ok (r1, cell2)
 
+/-- [optional_update::update_by_value]:
+    Source: 'tests/src/optional_update.rs', lines 24:0-28:1
+    Visibility: public -/
+def update_by_value
+  (cell1 : Option Std.U32) (value : Std.U32) :
+  Result ((core.result.Result Unit cell.Error) × (Option Std.U32))
+  := do
+  let (r, ok_or_back) ← core.option.Option.ok_or_mut cell1 cell.Error.Empty
+  let (cf, branch_back) ← core.result.Result.Insts.CoreOpsTry.branch_mut r
+  let (r1, back) ←
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      ok (core.result.Result.Ok (), branch_back
+        (core.ops.control_flow.ControlFlow.Continue value))
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      do
+      let r2 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame cell.Error) residual
+      ok (r2, branch_back cf)
+  let cell2 := ok_or_back back
+  ok (r1, cell2)
+
+/-- [optional_update::forward]:
+    Source: 'tests/src/optional_update.rs', lines 30:0-32:1 -/
+def forward
+  (cell1 : Option Std.U32) :
+  Result ((Option Std.U32) × (Option Std.U32 → Option Std.U32))
+  := do
+  ok (cell1, fun cell2 => cell2)
+
+/-- [optional_update::update_then_fail]:
+    Source: 'tests/src/optional_update.rs', lines 34:0-38:1
+    Visibility: public -/
+def update_then_fail
+  (cell1 : Option Std.U32) (value : Std.U32) :
+  Result ((core.result.Result Unit cell.Error) × (Option Std.U32))
+  := do
+  let (o, forward_back) ← forward cell1
+  let (r, ok_or_back) ← core.option.Option.ok_or_mut o cell.Error.Empty
+  let (cf, branch_back) ← core.result.Result.Insts.CoreOpsTry.branch_mut r
+  let (r1, back) ←
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue _ =>
+      ok (core.result.Result.Err cell.Error.Empty, branch_back
+        (core.ops.control_flow.ControlFlow.Continue value))
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      do
+      let r2 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          Unit (core.convert.FromSame cell.Error) residual
+      ok (r2, branch_back cf)
+  let o1 := ok_or_back back
+  let cell2 := forward_back o1
+  ok (r1, cell2)
+
 end optional_update

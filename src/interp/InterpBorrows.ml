@@ -2338,12 +2338,10 @@ let find_first_endable_loan_proj_in_abs (span : Meta.span) (ctx : eval_ctx)
   (* Visit *)
   visitor#visit_abs () abs
 
-(** Small helper
-
-    Iterate over all the *concrete* mutable borrows in the abstraction and find
-    their corresponding loans: return [true] if one of those loans is inside an
-    abstraction identified by the set [fixed_abs_ids]. *)
-let abs_mut_borrows_loans_in_fixed span (ctx : eval_ctx)
+(** Check whether ending the abstraction would write back through a fixed
+    loan. Follow symbolic dependencies through intermediate calls, treating
+    cycles as fixed. *)
+let rec abs_mut_borrows_loans_in_fixed span (ctx : eval_ctx)
     (fixed_abs_ids : AbsId.Set.t) (abs : abs) : bool =
   (* Iterate through the loan projectors which intersect a given borrow projector *)
   let visit_proj_loans (proj : symbolic_proj) =
@@ -2363,8 +2361,10 @@ let abs_mut_borrows_loans_in_fixed span (ctx : eval_ctx)
              p.consumed <> [] || p.borrows <> [] ||
              (projections_intersect span ctx abs.regions.owned proj.proj_ty
                 owner.regions.owned p.proj.proj_ty &&
-              not (ty_has_mut_borrow_for_region_in_pred ctx.type_ctx.type_infos
-                     (fun r -> RegionSet.mem r abs.regions.owned) proj.proj_ty))
+              (not (ty_has_mut_borrow_for_region_in_set ctx.type_ctx.type_infos
+                      abs.regions.owned proj.proj_ty)
+               || abs_mut_borrows_loans_in_fixed span ctx
+                    (AbsId.Set.add abs.abs_id fixed_abs_ids) owner))
           then raise Found);
         super#visit_AProjLoans env p
 
@@ -2429,8 +2429,11 @@ let eliminate_ended_shared_loans (span : Meta.span) (ctx : eval_ctx) : eval_ctx
       | ALoan (AEndedSharedLoan (sv, child))
         when (not (value_has_loans_or_borrows (Some span) ctx sv.value))
              && is_aignored child.value -> false
+      (* Even an empty child can carry a new symbolic value to the
+         backward function of a mutable loan. *)
       | ASymbolic (_, AEndedProjLoans { proj = _; consumed; borrows })
-        when List.for_all (fun (_, proj) -> proj = AEmpty) (consumed @ borrows)
+        when not (ty_has_mut_borrows ctx.type_ctx.type_infos v.ty)
+             && List.for_all (fun (_, proj) -> proj = AEmpty) (consumed @ borrows)
         -> false
       | _ -> true
     in

@@ -20,3 +20,19 @@ pub fn update(cell: &mut Option<u32>, value: u32) -> Result<(), cell::Error> {
     *slot = value;
     Ok(())
 }
+
+pub fn update_by_value(cell: Option<&mut u32>, value: u32) -> Result<(), cell::Error> {
+    let slot = cell.ok_or(cell::Error::Empty)?;
+    *slot = value;
+    Ok(())
+}
+
+fn forward(cell: Option<&mut u32>) -> Option<&mut u32> {
+    cell
+}
+
+pub fn update_then_fail(cell: Option<&mut u32>, value: u32) -> Result<(), cell::Error> {
+    let slot = forward(cell).ok_or(cell::Error::Empty)?;
+    *slot = value;
+    Err(cell::Error::Empty)
+}

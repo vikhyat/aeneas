@@ -582,7 +582,7 @@ and aproj_to_consumed_aux (ctx : bs_ctx) (_abs_regions : T.region_set)
   | V.AEndedProjLoans
       { proj = _; consumed = [ (mnv, child_aproj) ]; borrows = [] } ->
       if abs_level = current_level then (
-        [%sanity_check] ctx.span (child_aproj = AEmpty);
+        [%cassert] ctx.span (child_aproj = AEmpty) "Nested return projection";
         (* TODO: check that the updated symbolic values covers all the cases
            (part of the symbolic value might have been updated, and the rest
            left unchanged) - it might happen with nested borrows (see the documentation
@@ -590,10 +590,10 @@ and aproj_to_consumed_aux (ctx : bs_ctx) (_abs_regions : T.region_set)
            to make sure we have to update this part of the code once we add support
            for nested borrows.
         *)
-        [%sanity_check] ctx.span
+        [%cassert] ctx.span
           (not
              (TypesUtils.ty_has_nested_borrows (Some ctx.span)
-                ctx.type_ctx.type_infos ty));
+                ctx.type_ctx.type_infos ty)) "Nested return borrow";
         (* The symbolic value was updated.
 
          We're using the projection type as the type of the symbolic value -

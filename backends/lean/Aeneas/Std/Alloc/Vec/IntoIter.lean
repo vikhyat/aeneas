@@ -60,6 +60,14 @@ def alloc.vec.FromIteratorVec.iterToList
   | some item => alloc.vec.FromIteratorVec.iterToList iterInst iter (item :: acc)
 partial_fixpoint
 
+theorem alloc.vec.FromIteratorVec.iterToList_done {T I : Type}
+    (inst : core.iter.traits.iterator.Iterator I T) (it next : I) (acc : List T)
+    (h : inst.next it = ok (none, next)) :
+    alloc.vec.FromIteratorVec.iterToList inst it acc = ok acc.reverse := by
+  unfold alloc.vec.FromIteratorVec.iterToList
+  rw [h, bind_ok]; rfl
+
+
 @[expose, rust_fun
   "alloc::vec::{core::iter::traits::collect::FromIterator<alloc::vec::Vec<@T>, @T>}::from_iter"]
 def alloc.vec.FromIteratorVec.from_iter

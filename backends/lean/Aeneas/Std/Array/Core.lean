@@ -52,6 +52,16 @@ theorem List.mapM_with_length_spec {post : Nat → β → Prop} {f : α → Resu
 def List.clone (clone : α → Result α) (l : List α) : Result ({ l' : List α // l'.length = l.length}) :=
   List.mapM_with_length clone l
 
+theorem List.clone_replicate {α : Type} (clone : α → Result α) (x : α)
+    (h : clone x = ok x) (n : Nat) :
+    List.clone clone (List.replicate n x) = ok ⟨List.replicate n x, rfl⟩ := by
+  unfold List.clone
+  induction n with
+  | zero => simp [List.mapM_with_length, pure]
+  | succ n ih =>
+    rw [List.replicate_succ]
+    simp [List.mapM_with_length, ih, h, pure]
+
 @[step]
 theorem List.clone_spec {clone : α → Result α} {l : List α} (h : ∀ x ∈ l, clone x = ok x) :
   List.clone clone l ⦃ l' => l'.val = l ∧ l'.val.length = l.length ⦄ := by

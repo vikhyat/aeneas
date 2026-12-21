@@ -2644,6 +2644,8 @@ let fix_anon_const_initializers (crate : crate) (f : fun_decl) : fun_decl =
     }
   else f
 
+let ownership_dir = ref ""
+
 let apply_passes (crate : crate) : crate =
   (* Passes that apply to the whole crate *)
   let crate = update_array_default crate in
@@ -2667,11 +2669,28 @@ let apply_passes (crate : crate) : crate =
       ("refresh_statement_ids", refresh_statement_ids);
     ]
   in
+  let record_change name (before : fun_decl) (after : fun_decl) =
+    if !ownership_dir <> "" && before <> after then (
+      let export write = write !ownership_dir crate before after in
+      (match name with
+      | "fix_closure_lifetimes" ->
+          export BorrowGraph.write;
+          export RegionGraph.write
+      | "forward_calls" -> export ForwardGraph.write
+      | "shorten_reference_temporaries" -> export TemporaryGraph.write
+      | _ -> ());
+      let path = Filename.concat !ownership_dir "changes" in
+      let oc = open_out_gen [Open_creat; Open_append; Open_text] 0o600 path in
+      Fun.protect ~finally:(fun () -> close_out oc) (fun () ->
+        Printf.fprintf oc "%s %d\n" name (FunDeclId.to_int before.def_id)))
+  in
   (* Attempt to apply a pass: if it fails we replace the body by [None] *)
   let apply_function_pass (pass_name : string)
       (pass : crate -> fun_decl -> fun_decl) (f : fun_decl) =
     try
+      let before = f in
       let f = pass crate f in
+      record_change pass_name before f;
       [%ltrace
         let env = Print.crate_to_fmt_env crate in
         "After applying [" ^ pass_name ^ "]:\n"

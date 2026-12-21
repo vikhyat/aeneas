@@ -188,6 +188,8 @@ let () =
          2 with '-mark-ids s1,s2', or '-mark-ids s@1, s@2. The supported \
          prefixes are: 's' (symbolic value id), 'b' (borrow id), 'a' \
          (abstraction id), 'r' (region id), 'f' (pure free variable id)." );
+      ("-ownership-graphs", Arg.Set_string PrePasses.ownership_dir,
+       " Record changed functions and ownership witnesses in a fresh directory");
       ("-loop-graphs-only",
        Arg.String (fun dir -> LoopGraph.directory := dir; graphs_only := true),
        " Export outer-exit graphs and stop after the pre-passes");

@@ -86,6 +86,10 @@
   LlbcAst
   LlbcAstUtils
   LoopControl
+  BorrowGraph
+  ForwardGraph
+  RegionGraph
+  TemporaryGraph
   LoopGraph
   LlbcOfJson
   Logging

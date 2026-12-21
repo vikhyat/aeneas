@@ -775,6 +775,88 @@ let cast_unsize_to_modified_fields (span : Meta.span) (ctx : eval_ctx)
           snd last_field ))
     else [%craise] span (mk_msg ())
 
+(** The MIR cast target has erased regions. Recover the element type from
+    the symbolic box instead. As in [copy_value], connect each live input
+    region to the fresh result through a shared projection. The cast moves
+    the array, so there is only one output, with a different shape. *)
+let unsize_shared_array (span : Meta.span) (ctx : eval_ctx) (v : tvalue)
+    (target : ty) (len : constant_expr) : symbolic_value * eval_ctx =
+  [%cassert] span
+    (cast_unsize_to_modified_fields span ctx v.ty target = None)
+    "Unsupported unsizing of a borrowed structure";
+  (* Greedy expansion can already have opened the box, leaving a
+     symbolic array as its only field. Project the actual source id. *)
+  let source = unbox_tvalue span v in
+  let src =
+    match source.value with
+    | VSymbolic sv -> sv
+    | _ -> [%craise] span "Expected a symbolic source for borrowed array unsizing"
+  in
+  [%cassert] span
+    (ty_is_rty src.sv_ty && Substitute.erase_regions src.sv_ty = source.ty)
+    "Missing source regions for a borrowed array cast";
+  let infos = ctx.type_ctx.type_infos in
+  [%cassert] span
+    (InterpBorrowsCore.flat_shared_payload span infos src.sv_ty)
+    "Unsizing an array with mutable or nested borrows is unsupported";
+  [%cassert] span
+    (not (symbolic_value_has_ended_regions ctx.ended_regions src))
+    "Unsizing an array containing ended borrows";
+  let fresh, src_ty =
+    InterpBorrowsCore.refresh_live_regions_in_ty span ctx src.sv_ty
+  in
+  let array_ty = if ty_is_box src_ty then ty_as_box src_ty else src_ty in
+  [%cassert] span (ty_is_array array_ty) "Expected an array inside the box";
+  let elem, n = ty_as_array array_ty in
+  [%cassert] span (n = len) "Inconsistent array length in unsized cast";
+  let slice_ty =
+    match target with
+    | TAdt ({ generics = { types = [ TSlice (_, meta) ]; _ }; _ } as box) ->
+        let generics = { box.generics with types = [ TSlice (elem, meta) ] } in
+        TAdt { box with generics }
+    | _ -> [%internal_error] span
+  in
+  [%cassert] span
+    (ty_is_rty slice_ty && Substitute.erase_regions slice_ty = target)
+    "Inconsistent result type in borrowed array cast";
+  let dst = mk_fresh_symbolic_value span ctx slice_ty in
+  let regions = List.map (fun id -> RVar (Free id)) (RegionId.Map.values fresh) in
+  let regions =
+    if ty_has_regions_in_set infos (RegionSet.singleton RStatic) src_ty then
+      RStatic :: regions
+    else regions
+  in
+  let add_region env r =
+    let owned = RegionSet.singleton r in
+    [%cassert] span
+      (ty_has_regions_in_set infos owned src_ty
+      && ty_has_regions_in_set infos owned slice_ty)
+      "Borrowed array cast lost an element region";
+    let proj = mk_aproj_borrows_from_symbolic_value span infos owned src src_ty in
+    let borrow : tavalue = { value = ASymbolic (PNone, proj); ty = src_ty } in
+    let loan = mk_aproj_loans_value_from_symbolic_value infos owned dst slice_ty in
+    let abs =
+      {
+        abs_id = ctx.fresh_abs_id ();
+        kind = CopySymbolicValue;
+        can_end = true;
+        parents = AbsId.Set.empty;
+        regions = { owned };
+        ended_subabs = AbsLevelSet.empty;
+        avalues = [ borrow; loan ];
+        cont =
+          Some
+            {
+              input = Some (mk_eignored None mk_unit_ty);
+              output = Some (mk_eignored None slice_ty);
+            };
+      }
+    in
+    Invariants.opt_type_check_abs span ctx abs;
+    EAbs abs :: env
+  in
+  (dst, { ctx with env = List.fold_left add_region ctx.env regions })
+
 let eval_unary_op_symbolic (config : config) (span : Meta.span) (unop : unop)
     (op : operand) (ctx : eval_ctx) :
     (tvalue, eval_error) result
@@ -972,6 +1054,16 @@ let eval_unary_op_symbolic (config : config) (span : Meta.span) (unop : unop)
 
       (* Nothing to do: the cast is the identity *)
       (Ok v, ctx, cc)
+  | Cast (CastUnsize (target, MetaLength len, _))
+    when ty_has_erased_regions target
+         || ty_has_borrows (Some span) ctx.type_ctx.type_infos target ->
+      let dst, ctx' = unsize_shared_array span ctx v target len in
+      let cast =
+        synthesize_unary_op span ctx unop v
+          (mk_opt_place_from_op span op ctx)
+          dst None
+      in
+      (Ok (mk_tvalue_from_symbolic_value dst), ctx', cc_comp cc cast)
   | _ ->
       (* Regular case *)
       (* Generate a fresh symbolic value to store the result *)

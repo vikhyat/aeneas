@@ -575,6 +575,7 @@ let evaluate_function_symbolic_synthesize_backward_from_return (config : config)
 let evaluate_function_symbolic (synthesize : bool) (decls_ctx : decls_ctx)
     (marked_ids : marked_ids) (fdef : fun_decl) :
     symbolic_value list * SA.expr option =
+  if !TransferGraph.directory <> "" then ExitGraph.current_function := Some fdef.def_id;
   (* Debug *)
   let span = fdef.item_meta.span in
   let name_to_string () =

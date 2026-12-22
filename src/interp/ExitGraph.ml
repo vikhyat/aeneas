@@ -81,6 +81,11 @@ let terminal kind ctx =
    erased LLBC prefix at statement entry, before operand moves. Each
    referenced local carries its frame-local pre-state. Unknown effects
    stay explicit, including projected moves and destructor calls. *)
+(* The transfer exporter only runs in sequential mode. Statement IDs
+   are refreshed by the prepasses, so retain the enclosing declaration
+   and the original handler block ID as well. *)
+let current_function = ref None
+
 let unwind (ctx : eval_ctx) (st : LlbcAst.statement) =
   let open LlbcAst in
   let record ?(unknown = false) kind operands (cleanup : block) =
@@ -117,7 +122,17 @@ let unwind (ctx : eval_ctx) (st : LlbcAst.statement) =
       | Nop -> (9, 0, 0)
       | _ -> opaque
     in
-    let ops = (if unknown then [opaque] else initial) @ List.map step cleanup.statements in
+    let initial = if unknown then [opaque] else initial in
+    let ops = initial @ List.map step cleanup.statements in
+    (* A handler can jump to code mentioning locals that never occur in
+       its immediate prefix. Snapshot all slots, including holes. *)
+    let size = Hashtbl.fold (fun id _ n -> Stdlib.max n (LocalId.to_int id + 1)) locals 0 in
+    let frame = Bytes.make size '0' in
+    Hashtbl.iter (fun id state ->
+        Bytes.set frame (LocalId.to_int id) (Char.chr (48 + state))) locals;
+    let fid = FunDeclId.to_int (Option.get !current_function) in
+    TransferGraph.emit (Printf.sprintf "frame %d %d %s" fid (List.length initial)
+      (Bytes.to_string frame));
     let b = Buffer.create 128 in
     Printf.bprintf b "unwind %d %d %d %d" kind
       (StatementId.to_int st.statement_id) (BlockId.to_int cleanup.block_id)

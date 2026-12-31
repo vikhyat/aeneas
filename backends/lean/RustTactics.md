@@ -46,3 +46,17 @@ about a successful execution, even when some inputs may fail or diverge.
   successful list lookup. Supply equalities in the brackets to align
   the index with the lookup. This keeps the named result available
   when the next step depends on it.
+* [Aeneas.RustTraverse](Aeneas/RustTraverseTests.lean) proves a loop
+  invariant from its initial value and a successful execution.
+  `rust_traverse i v out using fill.fixpoint_induct limit with [bounded]`
+  generalizes the changing inputs and result, applies fixpoint induction
+  and proves preservation across checked collection updates. Leave fixed
+  inputs such as `limit` on the induction rule. Add `via preserves` to
+  use a callback contract and split nested branches in the execution
+  equation. Put that equation last. If the induction motive needs manual
+  setup, follow `rust_loop` with `rust_traverse_step [inv] via preserves`.
+  These rules do not prove that the loop terminates or returns success.
+* [Aeneas.RustRecur](Aeneas/RustRecurTests.lean) applies a recursive
+  theorem to an execution equation. Use `rust_recur walk_end at rest [Valid]`
+  to match the next call and discharge invariant and arithmetic premises.
+  For well-founded recursion try `decreasing_by rust_decrease []`.

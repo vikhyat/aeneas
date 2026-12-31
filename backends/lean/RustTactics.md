@@ -105,3 +105,15 @@ it as a contract. To inspect goals, run `rust_fork run`, then
   mapM. The traversal is bounded at 128 steps. Give a contract for an
   intermediate computation to split larger proofs. See [examples and
   boundary tests](Aeneas/RustStateTests.lean).
+
+### Delayed branches
+
+Import `Aeneas.RustForward` for
+`rust_forward run [body] via [contract]`. If a match is hidden inside a
+chain of successful calls, an early split can miss it. This tactic
+normalizes the listed definitions and Rust question-mark operations.
+It uses forward rules in `grind` to expose each successful bind as it
+becomes available, for both `>>=` and `Aeneas.Std.bind`. User rules
+are named theorems. The generation limit is 16. Only the outer success
+is decomposed, so a Rust error value still needs its own branch.
+See [examples and a negative control](Aeneas/RustForwardTests.lean).

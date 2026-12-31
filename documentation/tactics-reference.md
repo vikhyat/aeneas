@@ -289,3 +289,25 @@ Start with the question the proof should answer.
 
 The tactics leave unresolved goals to Lean. Check the assumptions of the
 finished theorem with `#print axioms` as usual.
+
+### Teaching grind about reads and writebacks
+
+Import `Aeneas.RustGrind` for opt-in rules about successful collection
+operations. For example, to recover an original read and reason about
+the updated value at a borrowed index, use
+
+```lean
+open scoped Aeneas.RustCollections Aeneas.RustOwnership in
+example {v : Aeneas.Std.Slice Nat} {i : Aeneas.Std.Usize} {p}
+    (h : v.index_mut_usize i = .ok p) : i.val < v.length := by
+  grind
+```
+
+The mutable index rule relates every application of the returned
+writeback function to the corresponding functional update. It assumes
+a successful access. It does not verify borrowing discipline.
+
+For long chains of calls returning options, try `rust_expose h [f]`
+before invoking the solver. It leaves intermediate options intact.
+`rust_grind h [f]` follows exposure with a restricted solver that uses
+injectivity of successful returns. See the [examples](../backends/lean/Aeneas/RustGrindTests.lean).

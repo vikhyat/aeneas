@@ -254,3 +254,38 @@ attribute [local simp_lists_simps] my_list_lemma
 ```
 
 This is particularly useful when the default specification is more general than needed and the proof is easier with a specialized version.
+
+## Working backward from Rust returns
+
+Import `Aeneas.Rust` to enable these tactics. Existing imports stay unchanged.
+The [examples](../backends/lean/Aeneas/RustTests.lean) use only the standard
+backend and can be checked with `lake build Aeneas.RustTests` in `backends/lean`.
+
+Start with the question the proof should answer.
+
+* **What happened on this return?** Given `h : f x = ok y`, try
+  `rust_invert h [f]`. It unfolds the named definitions, exposes values
+  returned by intermediate calls, and tries a branch split and reconstruction.
+  The outer `ok` can contain a Rust `Err`. This proves facts conditional on
+  reaching the return. It does not prove termination or success.
+* **Which intermediate value should I keep?** Use `rust_witnesses h [f]`
+  and `obtain` to name witnesses yourself. Prefer this for long chains with
+  several candidate records of the same type. `rust_frame` destructs logical
+  alternatives throughout the context and can multiply goals. Use
+  `rust_rebuild` for just the final reconstruction. `rust_writeback [P]`
+  also unfolds the named postconditions and handles successful slice copies.
+* **What survives an update?** Try `rust_update [observes]` on a
+  straight-line weakest-precondition goal with a local observation function.
+  It uses `step`, simplifies reads through updates and reasons about bitwise
+  operations. `rust_bounds` tries arithmetic first.
+* **What holds at every successful loop exit?** State the theorem with the
+  varying loop arguments universally quantified. Use
+  `rust_loop using f.fixpoint_induct` with any fixed arguments supplied to
+  the induction principle. The tactic infers the induction predicate from the
+  goal and proves admissibility for success-only observations. The loop body
+  and invariant preservation are still proof obligations. For paired
+  computations, `rust_read s at i as v` and `rust_tick i as j` help relate
+  the next slice read and checked index increment.
+
+The tactics leave unresolved goals to Lean. Check the assumptions of the
+finished theorem with `#print axioms` as usual.

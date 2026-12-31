@@ -67,3 +67,23 @@ about a successful execution, even when some inputs may fail or diverge.
   computation. Reuse the name of the execution equation at each step.
   A pattern such as `⟨(x | _), firstCall, run⟩` splits an inner result
   into success and error cases. Only contradictory branches disappear.
+
+### Symbolic execution
+
+Import `Aeneas.RustSymbolic` and open `Aeneas`. Given an equation
+`run : program s = .ok out`, use
+`rust_execute run [program, Inv] via [callback_preserves]`.
+Supply definitions to unfold and proved contracts for opaque calls.
+Use `via []` when the local context suffices. For a recursive function,
+`rust_induct using f.fixpoint_induct arg with [Inv] via [step_preserves]`
+first applies the generated induction rule. The invariant must be stated
+in the goal. See [examples and negative tests](Aeneas/RustSymbolicTests.lean).
+
+The tactic splits control flow in the execution equation, retains equations
+for intermediate results, and uses `grind` to propagate facts along each
+path. It retries with explicit witnesses when needed. This proves properties
+of successful executions. It cannot infer termination or rule out failure
+from a success hypothesis. The branch explorer stops at 32 paths or 64
+splits. If that happens, prove a helper about an intermediate call and use
+it as a contract. To inspect goals, run `rust_fork run`, then
+`rust_paths run []` and `rust_propagate` separately.

@@ -33,3 +33,16 @@ about a successful execution, even when some inputs may fail or diverge.
   Successful unsigned additions and subtractions yield arithmetic facts.
   These can also prove a supplied termination measure decreases. A proof
   conditional on a successful return alone does not establish termination.
+* [Aeneas.RustLookup](Aeneas/RustLookupTests.lean) uses a successful
+  result equation. Try `rust_lookup r [read]` where `r` records the
+  result and `read` is the function to unfold. Include definitions of
+  relevant invariants in the list for dependent indices.
+* [Aeneas.RustChain](Aeneas/RustChainTests.lean) proves weakest
+  preconditions for chains of checked reads. Try `rust_chain [follow]`
+  when the context supplies bounds for each successive index.
+* [Aeneas.RustFollow](Aeneas/RustFollowTests.lean) advances a weakest
+  precondition through a read, leaving the continuation for you. Use
+  `rust_follow` with a bound or `rust_follow using known []` with a
+  successful list lookup. Supply equalities in the brackets to align
+  the index with the lookup. This keeps the named result available
+  when the next step depends on it.

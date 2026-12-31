@@ -87,3 +87,21 @@ from a success hypothesis. The branch explorer stops at 32 paths or 64
 splits. If that happens, prove a helper about an intermediate call and use
 it as a contract. To inspect goals, run `rust_fork run`, then
 `rust_paths run []` and `rust_propagate` separately.
+
+### State and record invariants
+
+* Import `Aeneas.RustProject` for
+  `rust_project run [body] from good via [borrowed, adjusted, ready]`.
+  Here `good` proves a named invariant on the input record. The tactic
+  inspects that invariant's constructors and the named contracts. When
+  a predicate on the state unfolds to one on its fields, it exposes
+  the connection to `grind` and uses the contracts as forward rules.
+  See [the record example](Aeneas/RustProjectTests.lean).
+* Import `Aeneas.RustState` for
+  `rust_state Prod.fst unfolding [process] via [step_preserves]`.
+  This proves that a successful `StateT S (Except E)` action preserves
+  an observation of the state, here the first component of a pair.
+  It composes contracts through bind, pure, throw, branches and list
+  mapM. The traversal is bounded at 128 steps. Give a contract for an
+  intermediate computation to split larger proofs. See [examples and
+  boundary tests](Aeneas/RustStateTests.lean).

@@ -60,3 +60,10 @@ about a successful execution, even when some inputs may fail or diverge.
   theorem to an execution equation. Use `rust_recur walk_end at rest [Valid]`
   to match the next call and discharge invariant and arithmetic premises.
   For well-founded recursion try `decreasing_by rust_decrease []`.
+* [Aeneas.RustCases](Aeneas/RustCasesTests.lean) takes apart a chain of
+  successful calls. For example,
+  `rust_unbind run as ⟨x, firstCall, run⟩, ⟨y, secondCall, run⟩`
+  keeps both intermediate equations and simplifies the remaining
+  computation. Reuse the name of the execution equation at each step.
+  A pattern such as `⟨(x | _), firstCall, run⟩` splits an inner result
+  into success and error cases. Only contradictory branches disappear.

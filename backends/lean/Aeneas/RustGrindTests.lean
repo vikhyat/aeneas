@@ -166,3 +166,22 @@ end
 
 #print axioms Aeneas.RustOwnership.vec_loan
 #print axioms Aeneas.RustCollections.slice_update
+
+section
+open Aeneas Aeneas.Std
+
+example (i : Usize) : ∃ r, (i % 16#usize : Result Usize) = .ok r ∧ r.val < 16 := by
+  rust_run (i % 16#usize : Result Usize) as eq with ⟨r, spec⟩
+  exact ⟨r, eq, by omega⟩
+
+example (xs : Slice U8) (i : Usize) (lt : i.val < xs.length) :
+    ∃ y, xs.index_usize i = .ok y ∧ y = xs.val[i.val] := by
+  rust_run (xs.index_usize i) as read with ⟨y, value⟩
+  simpa [value] using read
+
+example (_xs : Slice U8) (_i : Usize) : True := by
+  fail_if_success rust_run (_xs.index_usize _i) as read with ⟨y, value⟩
+  trivial
+
+#print axioms Aeneas.of_checked_run
+end

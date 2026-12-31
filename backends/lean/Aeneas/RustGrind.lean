@@ -100,3 +100,26 @@ macro "rust_grind" h:ident " [" es:term,* "]" : tactic =>
   `(tactic| (rust_expose $h [$es,*]; grind only [= Result.ok.injEq]))
 end Aeneas.RustInvert
 end
+
+namespace Aeneas
+open Aeneas.Std Aeneas.Std.WP
+
+/-- Move a propositional goal under the postcondition of a checked call.
+The premise proves success as well as the continuation. -/
+theorem of_checked_run {α : Type} (m : Result α) {P : Prop}
+    (h : m ⦃ r => m = .ok r → P ⦄) : P := by
+  obtain ⟨r, eq, k⟩ := step_witness h
+  exact k eq
+
+open Lean in
+/-- Run a single-result operation from an ordinary proposition, retaining its
+execution equation and the facts inferred by `step`. For example,
+`rust_run (i % 16#usize : Result Usize) as eq with ⟨r, spec⟩`.
+As with `step`, the goal may simplify. Preconditions must follow from the context. -/
+macro "rust_run " m:term " as " h:ident " with " "⟨" x:ident "," ns:binderIdent,* "⟩" : tactic =>
+  `(tactic| (
+    refine of_checked_run $m ?_
+    step as ⟨$x:ident, $ns,*⟩
+    have $h:ident : $m = Result.ok $x:ident := by assumption))
+
+end Aeneas

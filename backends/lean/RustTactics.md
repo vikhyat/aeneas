@@ -134,3 +134,21 @@ For slice reads use `rust_follow` or a direct split on the index bound.
 For closure writebacks try `grind [preserves, → RustFrame.copied]`,
 where `preserves` is your postcondition. The separate `rust_read` and
 `rust_writeback` macros were removed.
+
+### Mutually recursive loops
+
+Import `Aeneas.RustMutual` when the generated induction principle
+takes one invariant for each member of a recursive group. For example,
+
+```lean
+rust_mutual using row.fixpoint_induct with
+  [(fun f => ∀ x n, returns (x ≤ ·) (f x n)),
+   (fun f => ∀ n y k, returns (y ≤ ·) (f n y k))] at [a, b]
+```
+
+List invariants in the order of the rule, with fixed arguments applied
+to the rule and varying inputs after `at`. This discharges the side
+conditions for reasoning inductively about successful calls. You still
+prove the preservation step for each function. Proving that a call
+always succeeds requires a separate termination argument. See
+[tests with two and three functions](Aeneas/RustMutualTests.lean).

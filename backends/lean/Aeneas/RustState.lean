@@ -18,9 +18,6 @@ theorem pureRule (x : A) : Preserves (E := E) view (pure x) := by
   cases h
   rfl
 
-theorem throwRule (e : E) : Preserves view (throw e : StateT S (Except E) A) := by
-  exact fun _ _ _ h => nomatch h
-
 theorem bindRule {x : StateT S (Except E) A} {k : A → StateT S (Except E) B}
     (first : Preserves view x) (rest : ∀ a, Preserves view (k a)) :
     Preserves view (x >>= k) := by
@@ -49,9 +46,10 @@ elab "rust_state " obs:term " unfolding " "[" defs:term,* "]" " via " "[" cs:ter
     change Preserves $obs:term _)))
   let mut rule ← `(tactic| (first
     | assumption
-    | with_reducible apply pureRule
-    | with_reducible apply throwRule
     | with_reducible apply mapMRule
+    -- Reduce concrete actions before splitting a bind. A write based on a
+    -- previous read may preserve the observation only for that read's value.
+    | (solve | intro s a t run; cases run <;> rfl)
     | with_reducible apply bindRule
     | split))
   for c in cs.getElems.reverse do

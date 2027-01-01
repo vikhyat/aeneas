@@ -48,6 +48,9 @@ about a successful execution, even when some inputs may fail or diverge.
   when the next step depends on it.
 * [Aeneas.RustTraverse](Aeneas/RustTraverseTests.lean) proves a loop
   invariant from its initial value and a successful execution.
+  Try `rust_traverse at run with [bounded]` to infer the induction
+  rule and its arguments from a successful call. Generalize computed
+  inputs first. For explicit control,
   `rust_traverse i v out using fill.fixpoint_induct limit with [bounded]`
   generalizes the changing inputs and result, applies fixpoint induction
   and proves preservation across checked collection updates. Leave fixed
@@ -102,7 +105,8 @@ it as a contract. To inspect goals, run `rust_fork run`, then
   This proves that a successful `StateT S (Except E)` action preserves
   an observation of the state, here the first component of a pair.
   It composes contracts through bind, pure, throw, branches and list
-  mapM. The traversal is bounded at 128 steps. Give a contract for an
+  mapM. Concrete read/write sequences can reduce together when a
+  write depends on the exact value just read. The traversal is bounded at 128 steps. Give a contract for an
   intermediate computation to split larger proofs. See [examples and
   boundary tests](Aeneas/RustStateTests.lean).
 
@@ -112,8 +116,21 @@ Import `Aeneas.RustForward` for
 `rust_forward run [body] via [contract]`. If a match is hidden inside a
 chain of successful calls, an early split can miss it. This tactic
 normalizes the listed definitions and Rust question-mark operations.
+It first tries bounded simplification. If needed, it keeps the caller
+equation available for contracts that also need a callee result.
 It uses forward rules in `grind` to expose each successful bind as it
 becomes available, for both `>>=` and `Aeneas.Std.bind`. User rules
 are named theorems. The generation limit is 16. Only the outer success
 is decomposed, so a Rust error value still needs its own branch.
 See [examples and a negative control](Aeneas/RustForwardTests.lean).
+
+
+### Witnesses and API changes
+
+When the ordinary proof search fails, `rust_execute` can use execution
+equations to choose existential witnesses before proving their record
+invariants. It still needs contracts for opaque operations.
+For slice reads use `rust_follow` or a direct split on the index bound.
+For closure writebacks try `grind [preserves, → RustFrame.copied]`,
+where `preserves` is your postcondition. The separate `rust_read` and
+`rust_writeback` macros were removed.

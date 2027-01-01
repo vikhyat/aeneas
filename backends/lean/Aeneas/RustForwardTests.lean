@@ -45,6 +45,28 @@ example (x : Result Nat) (f : Nat → Result Nat) (n : Nat)
     (run : Aeneas.Std.bind x f = ok n) : ∃ y, x = ok y ∧ f y = ok n := by
   rust_forward run [] via []
 
+-- One contract observes the whole run and a successful subcall.
+-- Unfolding in place loses its first trigger.
+theorem caller {prepare save : Action} {n y : Nat} {P : Nat → Prop}
+    (run : issue prepare save n = ok (.Ok y))
+    (commit : ∀ x, issue prepare save n = ok (.Ok y) →
+      prepare n = ok (.Ok x) → save x = ok (.Ok y) → P x) :
+    ∃ x, prepare n = ok (.Ok x) ∧ P x := by
+  rust_forward run [issue] via []
+
+-- Name the selected callback via a separate contract, then join both
+-- possible paths before proving the caller's guarantee.
+def guarded (arm : Bool) (prepare save : Action) (n : Nat) : Result Reply :=
+  if arm then issue prepare save n else ok (.Ok n)
+
+theorem composite {prepare save : Action} {arm : Bool} {n y : Nat}
+    (run : guarded arm prepare save n = ok (.Ok y))
+    (p : ∀ x, prepare n = ok (.Ok x) → n ≤ x)
+    (s : ∀ x, save x = ok (.Ok y) → x ≤ y) : n ≤ y := by
+  rust_forward run [guarded] via [successful]
+
+#print axioms composite
+#print axioms caller
 #print axioms successful
 #print axioms propagated
 end Aeneas.ForwardTests

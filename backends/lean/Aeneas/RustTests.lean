@@ -21,7 +21,7 @@ example (s t : Counter) (x : Slice U32) (out : Slice U32) (n : Nat)
     (run : ∃ dst, core.slice.Slice.copy_from_slice core.marker.CopyU32 x x = ok dst ∧
       ({ s with n := s.n + 1 }, dst, s.n) = (t, out, n)) :
     preserves s t ∧ out = x ∧ n = s.n := by
-  rust_writeback [preserves]
+  grind [preserves, → RustFrame.copied]
 end Demo
 end
 

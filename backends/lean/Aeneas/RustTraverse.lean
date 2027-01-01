@@ -43,4 +43,58 @@ macro "rust_traverse " xs:ident+ " using " rule:term " with " "[" defs:term,* "]
     rust_loop using $rule
     rust_traverse_step [$defs,*] via $cb:term))
 
+open Lean Meta Elab Tactic
+
+/-- Recover the fixed arguments from the conclusion of Lean's generated
+induction rule. They need not form a prefix of the original function. -/
+private meta def traversalArgs (call : Expr) : TacticM (Expr × Array FVarId) := do
+  let some fnName := call.getAppFn.constName? | throwError "expected a named loop"
+  let ruleName ← realizeGlobalConstNoOverloadWithInfo (mkIdent (fnName ++ `fixpoint_induct))
+  let rule ← mkConstWithFreshMVarLevels ruleName
+  forallTelescope (← inferType rule) fun params conclusion => do
+    let mut fixed := #[]
+    let mut varying := #[]
+    unless params.size ≥ 3 && conclusion.isApp do
+      throwError "expected a fixpoint induction rule"
+    let pattern ← lambdaTelescope conclusion.appArg! fun _ body => pure body.getAppArgs
+    let args := call.getAppArgs
+    for x in params.take (params.size - 3) do
+      let some i := pattern.idxOf? x | throwError "unsupported fixed argument"
+      let some arg := args[i]? | throwError "incomplete recursive call"
+      fixed := fixed.push arg
+    for x in args do
+      unless fixed.contains x do
+        unless x.isFVar do throwError "generalize computed loop inputs first"
+        varying := varying.push x.fvarId!
+    return (mkAppN rule fixed, varying)
+
+-- Traverse only value fields. The implicit type parameters of a polymorphic
+-- tuple must remain fixed throughout the induction.
+private meta partial def returnVars (value : Expr) : MetaM (Array FVarId) := do
+  if value.isFVar then return #[value.fvarId!]
+  if value.isAppOfArity ``Prod.mk 4 then
+    return (← returnVars value.appFn!.appArg!) ++ (← returnVars value.appArg!)
+  throwError "generalize the return value first"
+
+/-- Infer the induction rule and its varying inputs from a successful run.
+The result should be a variable or a tuple of variables. -/
+syntax "rust_traverse" " at " ident " with " "[" term,* "]" (" via " term)? : tactic
+elab_rules : tactic
+| `(tactic| rust_traverse at $run:ident with [$defs,*] $[via $cb:term]?) =>
+    withMainContext do
+  let some (_, call, result) := (← (← getFVarId run).getType).eq?
+    | throwErrorAt run "expected a successful execution equation"
+  unless result.isAppOf ``Result.ok do throwErrorAt run "expected a successful return"
+  let (rule, inputs) ← traversalArgs call
+  let principle ← Term.exprToSyntax rule
+  let outputs ← returnVars result.appArg!
+  liftMetaTactic fun goal => do
+    let (_, g) ← goal.revert (inputs ++ outputs) (preserveOrder := true)
+    return [g]
+  evalTactic (← `(tactic| rust_loop using $principle))
+  if let some contract := cb then
+    evalTactic (← `(tactic| rust_traverse_step [$defs,*] via $contract))
+  else
+    evalTactic (← `(tactic| rust_traverse_step [$defs,*]))
+
 end Aeneas

@@ -51,7 +51,19 @@ macro "rust_execute " h:ident " [" defs:term,* "]" " via " "[" cs:term,* "]" : t
     rust_fork $h:ident
     all_goals
       first
-      | (rust_paths $h:ident []; rust_propagate)
+      | (rust_paths $h:ident []
+         first
+         | rust_propagate
+         | ( -- Recover existential state witnesses from the execution equations
+             -- before proving record fields. Matching a predicate first could
+             -- bind the witness to an earlier state with the same invariant.
+             casesm* _ ∧ _, ∃ _, _
+             apply Exists.intro
+             repeat apply Exists.intro
+             constructor
+             repeat' apply And.intro
+             all_goals try (change _ = _; assumption)
+             all_goals rust_propagate))
       | ((try rust_witnesses $h:ident []); rust_propagate)))
   for c in cs.getElems.reverse do
     proof ← `(tactic| (have := $c:term; $proof:tactic))

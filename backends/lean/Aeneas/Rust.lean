@@ -45,22 +45,6 @@ theorem RustFrame.copied {T : Type} {c : core.marker.Copy T}
   split at h <;> simp at h
   exact h.symm
 
-/-- Check field agreement for state returned via closure captures. Inject
-nested products after branch selection, then use local postcondition
-definitions to expose equalities and resolve alternative result shapes. -/
-macro "rust_writeback" " [" fs:ident,* "]" : tactic =>
-  `(tactic| (
-    rust_frame
-    all_goals try injections
-    all_goals subst_vars
-    all_goals try unfold $[$fs:ident]*
-    all_goals rust_rebuild
-    all_goals try first
-      | apply RustFrame.copied; assumption
-      | solve | left; rust_rebuild
-      | solve | right; rust_rebuild
-  ))
-
 end Aeneas
 end
 
@@ -226,19 +210,6 @@ macro "rust_tick " i:term " as " j:ident : tactic => `(tactic|
   (obtain ⟨$j, inc, progress⟩ :=
     step_witness (show $i + 1#usize ⦃ r => r.val = ($i).val + 1 ⦄ from by step; scalar_tac)
    simp only [inc, bind_ok]))
-
-theorem read_result {α : Type} (s : Slice α) (i : Usize) :
-    s.index_usize i = .fail .arrayOutOfBounds ∨ ∃ x, s.index_usize i = .ok x := by
-  unfold Slice.index_usize
-  split <;> simp
-
-/-- Execute a shared slice access. Close the out-of-bounds case only if
-both sides propagate the same error. -/
-macro "rust_read " s:term " at " i:term " as " v:rcasesPat : tactic =>
-  `(tactic|
-    (rcases read_result $s $i with failure | ⟨$v, got⟩
-     · simp [lift, failure]
-     first | simp only [bind_ok, lift, got] | simp [got]))
 
 end Aeneas
 end

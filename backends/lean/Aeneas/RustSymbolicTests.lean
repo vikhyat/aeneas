@@ -55,6 +55,21 @@ theorem process_safe (stepFn : Nat → Result Nat) (R : Nat → Nat → Prop)
     ∀ jobs s t, R origin s → process stepFn jobs s = ok t → R origin t := by
   rust_induct using process.fixpoint_induct stepFn with [] via [keep]
 
+structure Receipt {S : Type} (f g : S → Result S) (live : S → Prop) (a b z : S) : Prop where
+  held : live b
+  prepared : f a = ok b
+  committed : g b = ok z
+
+example {S : Type} (f g : S → Result S) (live : S → Prop)
+    (transfer : ∀ x y, live x → f x = ok y → live y)
+    (a z : S) (alive : live a)
+    (run : (do let m ← f a; g m) = ok z) :
+    ∃ b, Receipt f g live a b z := by
+  fail_if_success
+    clear transfer
+    have bad : ∃ b, Receipt f g live a b z := by rust_execute run [] via []
+  rust_execute run [] via [transfer]
+
 #print axioms update_safe
 #print axioms process_safe
 end Aeneas.SymbolicTests

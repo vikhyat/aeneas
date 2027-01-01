@@ -32,6 +32,25 @@ example : True := by
       rust_state Prod.fst unfolding [] via []
   trivial
 
+def record (xs : List Nat) : Action Nat := do
+  let ys ← xs.mapM fun n => do
+    let old ← get
+    set (old.1, old.2 + n)
+    modify fun s => (s.1, s.2 + n)
+    modifyGet fun s => (old.2, (s.1, s.2 + 1))
+  return ys.length
+
+theorem recordStable (xs : List Nat) : Stable (record xs) := by
+  rust_state Prod.fst unfolding [record] via []
+
+-- Writing to the observed component must leave a proof obligation.
+example : True := by
+  fail_if_success
+    have bad : Stable (modify fun s => (s.1 + 1, s.2)) := by
+      rust_state Prod.fst unfolding [] via []
+  trivial
+
+#print axioms recordStable
 #print axioms processStable
 end Aeneas.RustStateTests
 

@@ -152,3 +152,20 @@ conditions for reasoning inductively about successful calls. You still
 prove the preservation step for each function. Proving that a call
 always succeeds requires a separate termination argument. See
 [tests with two and three functions](Aeneas/RustMutualTests.lean).
+
+### Callback invariants
+
+Import `Aeneas.RustPropagate` and try
+`rust_callbacks run [program] via []` on a successful call. The tactic
+inspects proof records in the local context for fields about successful
+returns. It passes those facts to the same branch and bind reasoning used
+by `rust_forward`. For example, the [ownership test](Aeneas/RustPropagateTests.lean)
+derives the intermediate state's validity and uses it as the precondition
+for the next write, even if a conditional write was skipped.
+
+Use `via [laws.read, laws.write]` to select specific fields, or
+`via [laws]` to project all the proof fields of that record. Discovery
+looks only one level deep. If a callback is higher order, provide a
+specialized theorem or lambda with the same operation and arguments
+as the call. For large records prefer explicit facts to limit proof search.
+This tactic doesn't infer missing contracts or guarantee termination.
